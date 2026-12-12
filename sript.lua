@@ -1,5 +1,5 @@
 --[[
-    Cross Guild Hub (Fixed Soru • Magma Safe Height • Open Inventory • Fruit Dealer Shop)
+    Cross Guild Hub (Clean Tabs • Swap Fast Attack • No-CD Soru • Anti-AFK • Fixed Auto Saber)
     Dữ liệu game lấy từ dump: PlaceId 75616037906915 | GameId 10699717804
 ]]
 
@@ -37,8 +37,6 @@ local CONFIG_FOLDER = "CrossGuildWindUI"
 local CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
 
 local DEFAULT_CONFIG = {
-    ConfigVersion = 2,
-
     -- Auto Farm
     AutoFarm = false,
     MoveMode = "TP Thẳng",
@@ -47,7 +45,7 @@ local DEFAULT_CONFIG = {
     UseSpawnFallback = true,
     BringMob = true,
     BringRadius = 160,
-    MobHeight = 16.5,
+    MobHeight = 9.5,
     SafeDodge = true,
     TweenSpeed = 650,
     SelectedWeapon = "Auto",
@@ -58,7 +56,7 @@ local DEFAULT_CONFIG = {
     SwapDelay = 0.08,
     AttackScale = 1.0,
     AttackDelay = 0.18,
-    AttackReach = 24,
+    AttackReach = 20,
     ComboResetTime = 1.1,
     FinisherDelay = 0,
     StallResync = 2.0,
@@ -70,7 +68,7 @@ local DEFAULT_CONFIG = {
     AutoAllBosses = false,
     BossQuest = true,
     SelectedBoss = "The Gorilla King",
-    BossHeight = 17.5,
+    BossHeight = 11.5,
     AutoSaber = false,
 
     -- Auto Rương & Stats
@@ -168,13 +166,6 @@ local function LoadConfig()
                 end
             end
         end
-        -- Nâng cấp độ cao mặc định từ bản cũ (<= 13 studs) để tránh quái có Haki ở đảo Magma đánh trúng
-        if (tonumber(loaded.ConfigVersion) or 1) < 2 then
-            if Cfg.MobHeight <= 13.5 then Cfg.MobHeight = 16.5 end
-            if Cfg.BossHeight <= 13.5 then Cfg.BossHeight = 17.5 end
-            Cfg.ConfigVersion = 2
-            WriteConfigNow()
-        end
         return true
     end
     return false
@@ -236,8 +227,6 @@ end
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
-local ContextActionService = game:GetService("ContextActionService")
-local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local VirtualUser = nil
@@ -341,9 +330,6 @@ local EquipBusoRemote      = GetRemote("EquipBuso", "RemoteEvent")
 local AddStatRemote        = GetRemote("RequestAddStat", "RemoteEvent")
 local AddStatAltRemote     = GetRemote("AddStat", "RemoteEvent")
 local BFRandomRemote       = GetRemote("BFRandom", "RemoteFunction")
-local FruitStockRemote     = GetRemote("FruitStockRequest", "RemoteFunction")
-local InventoryRemote      = GetRemote("InventoryRequest", "RemoteFunction")
-local InventoryRemote1     = GetRemote("InventoryRequest1", "RemoteFunction")
 local TestingEventRemote   = GetRemote("TestingEvent", "RemoteFunction")
 local AbilityTeacherRemote = GetRemote("AbilityTeacherRequest", "RemoteFunction")
 local FightStyleRemote     = GetRemote("FightStyleRequest", "RemoteFunction")
@@ -1026,10 +1012,9 @@ FarmTab:Slider({
 })
 
 FarmTab:Slider({
-    Title = "Độ Cao Đứng Trên Đầu Quái (Chuẩn 16.5 - Né Quái Haki)",
-    Desc = "Để từ 16 - 20 studs giúp né hoàn toàn đòn đánh của quái có Haki ở đảo Magma.",
+    Title = "Độ Cao Đứng Trên Đầu Quái (Chuẩn 9.5)",
     Step = 0.5,
-    Value = { Min = 8, Max = 28, Default = Cfg.MobHeight },
+    Value = { Min = 6, Max = 13, Default = Cfg.MobHeight },
     Callback = function(Value)
         Cfg.MobHeight = Value
         SaveConfig()
@@ -1269,9 +1254,9 @@ BossTab:Toggle({
 })
 
 BossTab:Slider({
-    Title = "Độ Cao Đứng Trên Đầu Boss (Chuẩn 17.5)",
+    Title = "Độ Cao Đứng Trên Đầu Boss (Chuẩn 11.5)",
     Step = 0.5,
-    Value = { Min = 8, Max = 30, Default = Cfg.BossHeight },
+    Value = { Min = 7, Max = 14, Default = Cfg.BossHeight },
     Callback = function(Value)
         Cfg.BossHeight = Value
         SaveConfig()
@@ -1658,72 +1643,7 @@ ShopTab:Button({ Title = "Mua Geppo (Nhảy Không Trung)", Callback = function(
 ShopTab:Button({ Title = "Mua FlashStep (Soru / Tốc Biến)", Callback = function() BuyAbility("FlashStep") end })
 ShopTab:Button({ Title = "Mua Buso Haki (Enhancement)", Callback = function() BuyAbility("Buso") end })
 
-ShopTab:Section({ Title = "Shop Trái Ác Quỷ (Devil Fruit Dealer & Random)" })
-
-local function FormatFruitStock(data)
-    if type(data) ~= "table" then
-        return tostring(data or "Đã gửi yêu cầu mở shop")
-    end
-    local items = {}
-    for k, v in pairs(data) do
-        if type(v) == "table" then
-            local name = tostring(v.Name or v.Fruit or k)
-            local price = v.Price or v.Cost or v.Value
-            if price then
-                table.insert(items, string.format("%s ($%s)", name, tostring(price)))
-            else
-                table.insert(items, name)
-            end
-        elseif v == true or type(v) == "number" then
-            table.insert(items, type(v) == "number" and string.format("%s ($%s)", tostring(k), tostring(v)) or tostring(k))
-        elseif type(v) == "string" then
-            table.insert(items, v)
-        end
-    end
-    if #items == 0 then
-        return "Không có trái nào hoặc đã mở giao diện Shop"
-    end
-    table.sort(items)
-    return table.concat(items, ", ")
-end
-
-ShopTab:Button({
-    Title = "Mở Devil Fruit Dealer Shop (FruitStockRequest)",
-    Desc = "Gửi FruitStockRequest(\"Info\") để mở shop & xem kho trái ác quỷ đang bán",
-    Callback = function()
-        if not FruitStockRemote then
-            WindUI:Notify({ Title = "Devil Fruit Dealer", Content = "Không tìm thấy remote FruitStockRequest", Duration = 3 })
-            return
-        end
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return FruitStockRemote:InvokeServer("Info")
-            end)
-
-            -- Tìm và hiển thị khung GUI Fruit Dealer nếu game có khung ẩn trong PlayerGui
-            pcall(function()
-                local pg = LocalPlayer:FindFirstChild("PlayerGui")
-                local main = pg and pg:FindFirstChild("Main")
-                if main then
-                    for _, child in ipairs(main:GetChildren()) do
-                        if child:IsA("GuiObject") then
-                            local n = string.lower(child.Name)
-                            if string.find(n, "fruitshop", 1, true) or string.find(n, "fruitdealer", 1, true) or string.find(n, "fruitstock", 1, true) then
-                                child.Visible = true
-                            end
-                        end
-                    end
-                end
-            end)
-
-            WindUI:Notify({
-                Title = "Devil Fruit Dealer Shop",
-                Content = ok and FormatFruitStock(res) or "Lỗi gọi FruitStockRequest",
-                Duration = 5
-            })
-        end)
-    end
-})
+ShopTab:Section({ Title = "Shop Trái Ác Quỷ (Money)" })
 
 ShopTab:Button({
     Title = "Mua Random Fruit (1 Lần - Money)",
@@ -1795,54 +1715,8 @@ ShopTab:Button({
 })
 
 -- ==========================================
--- TAB 7: NHÂN VẬT & HỆ THỐNG (INVENTORY, SORU, GEPPO, BUSO, ANTI-AFK)
+-- TAB 7: NHÂN VẬT & HỆ THỐNG (BUSO, ENERGY, GEPPO, SORU, ANTI-AFK, CONFIG)
 -- ==========================================
-PlayerTab:Section({ Title = "Túi Đồ & Tiện Ích Nhanh" })
-
-local function OpenPlayerInventory()
-    task.spawn(function()
-        local ok1, res1 = false, nil
-        local ok2, res2 = false, nil
-
-        if InventoryRemote then
-            ok1, res1 = pcall(function()
-                return InventoryRemote:InvokeServer("Open")
-            end)
-        end
-        if InventoryRemote1 then
-            ok2, res2 = pcall(function()
-                return InventoryRemote1:InvokeServer("Open")
-            end)
-        end
-
-        -- Bật hiển thị khung Inventory trong PlayerGui nếu đang ẩn
-        pcall(function()
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            local main = pg and pg:FindFirstChild("Main")
-            if main then
-                for _, child in ipairs(main:GetChildren()) do
-                    if child:IsA("GuiObject") and string.find(string.lower(child.Name), "inventory", 1, true) then
-                        child.Visible = true
-                    end
-                end
-            end
-        end)
-
-        if not (InventoryRemote or InventoryRemote1) then
-            WindUI:Notify({ Title = "Mở Túi Đồ", Content = "Không tìm thấy InventoryRequest / InventoryRequest1", Duration = 3 })
-        else
-            local infoText = (ok1 and res1 ~= nil and tostring(res1)) or (ok2 and res2 ~= nil and tostring(res2)) or "Đã gửi lệnh mở Túi Đồ"
-            WindUI:Notify({ Title = "Túi Đồ (Inventory)", Content = infoText, Duration = 2.5 })
-        end
-    end)
-end
-
-PlayerTab:Button({
-    Title = "Mở Túi Đồ (Open Inventory)",
-    Desc = "Gửi InventoryRequest(\"Open\") & InventoryRequest1(\"Open\")",
-    Callback = OpenPlayerInventory
-})
-
 PlayerTab:Section({ Title = "Hỗ Trợ Nhân Vật & Di Chuyển" })
 
 PlayerTab:Toggle({
@@ -1873,150 +1747,49 @@ PlayerTab:Toggle({
     end
 })
 
--- ==========================================
--- HỆ THỐNG NO-CD SORU (GHI ĐÈ TRỰC TIẾP BOUNDACTIONSORU CỦA GAME)
--- ==========================================
-local SharedSoruEffect = nil
-pcall(function()
-    local effMod = ReplicatedStorage:FindFirstChild("Effect")
-    if effMod and effMod:IsA("ModuleScript") then
-        SharedSoruEffect = require(effMod).new("Shared.Soru")
-    end
-end)
-
-local function GetMaxSoruDistance()
-    local data = LocalPlayer:FindFirstChild("Data")
-    local race = data and data:FindFirstChild("Race")
-    if race and race:IsA("ValueBase") and race.Value == "Human" and race:FindFirstChild("Evolved") then
-        return 350
-    end
-    return 200
-end
-
 local function ExecuteNoCdSoru()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not (hrp and hum and hum.Health > 0) then return end
-    if hum.Sit or hrp.Anchored then return end
 
-    if not CollectionService:HasTag(char, "Soru") then
-        WindUI:Notify({
-            Title = "No-CD Soru",
-            Content = "Nhân vật chưa có kỹ năng Soru (FlashStep)!",
-            Duration = 2.5
-        })
-        return
-    end
-
-    local maxRange = GetMaxSoruDistance()
     local startCFrame = hrp.CFrame
-    local startPos = startCFrame.Position
+    local maxRange = 135
     local targetPos = nil
 
     if Mouse and Mouse.Hit then
         local hitPos = Mouse.Hit.Position
         if IsSane(hitPos) then
-            local diff = hitPos - startPos
-            if diff.Magnitude > 0.5 then
+            local diff = hitPos - startCFrame.Position
+            if diff.Magnitude > 1 then
                 local dist = math.min(diff.Magnitude, maxRange)
-                targetPos = startPos + diff.Unit * dist
+                targetPos = startCFrame.Position + diff.Unit * dist + Vector3.new(0, 3, 0)
             end
         end
     end
 
     if not targetPos then
-        targetPos = startPos + startCFrame.LookVector * math.min(120, maxRange)
+        targetPos = startCFrame.Position + startCFrame.LookVector * maxRange
     end
 
-    -- Giữ nguyên hướng xoay của nhân vật + cộng đúng offset Size.Y * 1.5 như LocalScript gốc
-    local endCFrame = (startCFrame - startPos) + targetPos + Vector3.new(0, hrp.Size.Y * 1.5, 0)
+    local endCFrame = CFrame.new(targetPos) * startCFrame.Rotation
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.CFrame = endCFrame
 
     if CommE then
         pcall(function()
             CommE:FireServer("Soru", startCFrame, endCFrame)
         end)
     end
-    if SharedSoruEffect then
-        pcall(function()
-            SharedSoruEffect:replicate({ CFrame = startCFrame })
-        end)
-    end
-
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.CFrame = endCFrame
-
-    if SharedSoruEffect then
-        pcall(function()
-            SharedSoruEffect:replicate({ CFrame = hrp.CFrame })
-        end)
-    end
 end
-
-local LastSoruActionTick = 0
-local function OnSoruContextAction(_, inputState)
-    if not (HubRunning and Cfg.NoCdSoru) then
-        return Enum.ContextActionResult.Pass
-    end
-    if inputState ~= Enum.UserInputState.Begin then
-        return Enum.ContextActionResult.Sink
-    end
-    if tick() - LastSoruActionTick < 0.05 then
-        return Enum.ContextActionResult.Sink
-    end
-    LastSoruActionTick = tick()
-    ExecuteNoCdSoru()
-    return Enum.ContextActionResult.Sink
-end
-
-local function ApplyNoCdSoruBinding(enable)
-    pcall(function()
-        ContextActionService:UnbindAction("BoundActionSoru")
-    end)
-    if enable and HubRunning then
-        pcall(function()
-            ContextActionService:BindActionAtPriority(
-                "BoundActionSoru",
-                OnSoruContextAction,
-                true,
-                3000,
-                Enum.KeyCode.R,
-                Enum.KeyCode.ButtonR3
-            )
-            ContextActionService:SetTitle("BoundActionSoru", "FlashStep")
-            ContextActionService:SetPosition("BoundActionSoru", UDim2.new(0.75, 0, -0.25, 0))
-        end)
-    end
-end
-
-table.insert(CleanupHooks, function()
-    ApplyNoCdSoruBinding(false)
-end)
-
-if Cfg.NoCdSoru then
-    ApplyNoCdSoruBinding(true)
-end
-
--- Giữ bind ưu tiên cao sau khi LocalScript Soru của game vừa bind xong khi nhân vật spawn
-RegisterThread(function()
-    while HubRunning and task.wait(1.0) do
-        if Cfg.NoCdSoru then
-            local info = ContextActionService:GetBoundActionInfo("BoundActionSoru")
-            if not info or info.priorityLevel ~= 3000 then
-                ApplyNoCdSoruBinding(true)
-            end
-        end
-    end
-end)
 
 PlayerTab:Toggle({
-    Title = "Soru Không Hồi Chiêu (No CD Soru - Phím R / FlashStep)",
-    Desc = "Ghi đè BoundActionSoru của game: bấm R hoặc nút FlashStep trên Mobile để dịch chuyển không cooldown.",
+    Title = "Soru Không Hồi Chiêu (No CD Soru - Phím R)",
+    Desc = "Nhấn phím R để dịch chuyển tức thì về hướng chuột không cooldown (gửi qua CommE)",
     Value = Cfg.NoCdSoru,
     Callback = function(Value)
         Cfg.NoCdSoru = Value
         SaveConfig()
-        ApplyNoCdSoruBinding(Value)
     end
 })
 
@@ -2146,7 +1919,7 @@ PlayerTab:Button({
 })
 
 -- ==========================================
--- 6. CÁC LUỒNG CHẠY NỀN (ANTI-AFK, GEPPO, ESP, STATS, SHOP)
+-- 6. CÁC LUỒNG CHẠY NỀN (ANTI-AFK, SORU, GEPPO, ESP, STATS, SHOP)
 -- ==========================================
 local function TriggerAntiAfkPulse()
     if not (HubRunning and Cfg.AntiAfk and VirtualUser) then return end
@@ -2165,6 +1938,16 @@ RegisterThread(function()
         TriggerAntiAfkPulse()
     end
 end)
+
+local LastSoruTick = 0
+RegisterConnection(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or not (HubRunning and Cfg.NoCdSoru) then return end
+    if input.KeyCode == Enum.KeyCode.R then
+        if tick() - LastSoruTick < 0.06 then return end
+        LastSoruTick = tick()
+        ExecuteNoCdSoru()
+    end
+end))
 
 RegisterThread(function()
     while HubRunning and task.wait(0.25) do
@@ -2243,4 +2026,235 @@ RegisterThread(function()
         if Cfg.AutoStats and #Cfg.StatChoices > 0 then
             SafeRun("stats", function()
                 local pointsObj = LocalPlayer:FindFirstChild("AvailablePoints")
-                if not (pointsO
+                if not (pointsObj and pointsObj:IsA("ValueBase")) then
+                    StatStatusParagraph:SetDesc("Không thấy Player.AvailablePoints")
+                    return
+                end
+                local points = tonumber(pointsObj.Value) or 0
+                if points <= 0 then return end
+
+                local list = Cfg.StatChoices
+                if StatCycleIndex > #list then StatCycleIndex = 1 end
+                local stat = list[StatCycleIndex]
+                StatCycleIndex = StatCycleIndex + 1
+
+                local statObj = LocalPlayer:FindFirstChild(stat)
+                if not (statObj and statObj:IsA("ValueBase") and table.find(GAME.StatNames, stat)) then
+                    StatStatusParagraph:SetDesc("Chỉ số '" .. tostring(stat) .. "' không tồn tại trên Player")
+                    return
+                end
+
+                local amount = math.max(1, math.min(tonumber(Cfg.StatAmount) or 1, points))
+
+                if StatWorking then
+                    FireStat(StatWorking, stat, amount)
+                    StatStatusParagraph:SetDesc("Đang dùng: " .. StatWorking.label .. " | điểm còn: " .. tostring(points))
+                    return
+                end
+
+                for _, cand in ipairs(StatCandidates) do
+                    if (cand.deadUntil or 0) <= tick() then
+                        local before = statObj.Value
+                        FireStat(cand, stat, amount)
+                        task.wait(0.7)
+                        if statObj.Value > before then
+                            StatWorking = cand
+                            StatStatusParagraph:SetDesc("Đã xác định chữ ký: " .. cand.label)
+                            return
+                        end
+                        cand.deadUntil = tick() + 60
+                    end
+                end
+
+                StatStatusParagraph:SetDesc("Chưa chữ ký nào làm chỉ số tăng. Dùng RemoteSpy bấm cộng điểm tay để lấy chữ ký thật.")
+            end)
+        end
+    end
+end)
+
+RegisterThread(function()
+    local Energy = LocalPlayer:WaitForChild("Energy", 10)
+    local MaxEnergy = LocalPlayer:WaitForChild("MaxEnergy", 10)
+
+    if Energy and MaxEnergy then
+        RegisterConnection(Energy:GetPropertyChangedSignal("Value"):Connect(function()
+            if HubRunning and Cfg.InfEnergy and Energy.Value < MaxEnergy.Value then
+                Energy.Value = MaxEnergy.Value
+            end
+        end))
+
+        RegisterConnection(RunService.Heartbeat:Connect(function()
+            if HubRunning and Cfg.InfEnergy and Energy.Value < MaxEnergy.Value then
+                Energy.Value = MaxEnergy.Value
+            end
+        end))
+    end
+end)
+
+local LastBusoFire = 0
+local function EnsureBusoActive()
+    if not (Cfg.AutoBuso and EquipBusoRemote) then return end
+    local hasBuso = LocalPlayer:FindFirstChild("HasBuso")
+    if not (hasBuso and hasBuso:IsA("BoolValue") and hasBuso.Value == true) then return end
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    if char:GetAttribute("BusoVisualActive") == true then return end
+
+    if tick() - LastBusoFire < 3 then return end
+    LastBusoFire = tick()
+    pcall(function() EquipBusoRemote:FireServer() end)
+end
+
+RegisterConnection(LocalPlayer.CharacterAdded:Connect(function()
+    if not HubRunning then return end
+    task.wait(1.2)
+    EnsureBusoActive()
+end))
+
+local function MoveToTarget(hrp, targetCFrame, dt)
+    if Cfg.MoveMode == "TP Thẳng" then
+        hrp.CFrame = targetCFrame
+    else
+        local currentPos = hrp.Position
+        local targetPos = targetCFrame.Position
+        local diff = targetPos - currentPos
+        local dist = diff.Magnitude
+
+        if dist <= 4 then
+            hrp.CFrame = targetCFrame
+        else
+            local step = math.min(dist, Cfg.TweenSpeed * dt)
+            local nextPos = currentPos + (diff.Unit * step)
+            hrp.CFrame = CFrame.new(nextPos) * CFrame.Angles(math.rad(-90), 0, 0)
+        end
+    end
+end
+
+-- ==========================================
+-- 7. BRING MOB (BẢN GỐC) + FAST ATTACK (BAO GỒM SWAP WEAPON)
+-- ==========================================
+local CurrentTarget = nil
+local IsTargetingBoss = false
+local IsDodgingLowHP = false
+local HoverPos = nil
+local LookDown = CFrame.Angles(math.rad(-90), 0, 0)
+
+local Bring = {
+    anchor = nil, name = nil, claim = nil,
+    pinned = {}, retryAt = {}, fails = {}, lostAt = {},
+    total = 0, held = 0, ownershipKnown = true
+}
+
+local Attack = {
+    step = 1, swapIdx = 0, tool = nil, last = 0, lastDelay = 0, nextAt = 0, burstStart = nil, lastDamageAt = 0,
+    health = setmetatable({}, { __mode = "k" }),
+    sent = 0, confirmed = 0, resyncs = 0,
+    rung = {},
+    worked = {},
+    switches = 0,
+    weapon = nil, method = nil, known = false
+}
+
+local function GetAlive(mob)
+    if not (mob and mob.Parent) then return nil end
+    local hum = mob:FindFirstChildOfClass("Humanoid")
+    local root = mob:FindFirstChild("HumanoidRootPart")
+    if hum and root and hum.Health > 0 and IsSane(root.Position) then
+        return hum, root
+    end
+    return nil
+end
+
+local function EquipWeapon()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil end
+
+    -- Nếu đang dùng kiểu Swap Weapon và có từ 2 vũ khí trở lên thì nhường quyền đổi vũ khí cho luồng Fast Attack
+    if Cfg.FastAttack and Cfg.AttackMethod == "Swap Weapon" then
+        local swapTools = GetCombatSwapTools()
+        if #swapTools >= 2 then
+            local equipped = char:FindFirstChildOfClass("Tool")
+            if equipped and IsCombatWeapon(equipped) then
+                return equipped
+            end
+            hum:EquipTool(swapTools[1])
+            return swapTools[1]
+        end
+    end
+
+    local targetName = Cfg.SelectedWeapon
+    local equipped = char:FindFirstChildOfClass("Tool")
+    if equipped then
+        if targetName == "Auto" and IsCombatWeapon(equipped) then
+            return equipped
+        end
+        if targetName ~= "Auto" and equipped.Name == targetName then return equipped end
+    end
+
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if not backpack then return equipped end
+
+    local pick, profiled, fallbackPick = nil, nil, nil
+    for _, tool in ipairs(backpack:GetChildren()) do
+        if tool:IsA("Tool") then
+            if targetName ~= "Auto" then
+                if tool.Name == targetName then pick = tool break end
+            elseif IsCombatWeapon(tool) then
+                if ResolveProfile(tool) then
+                    profiled = profiled or tool
+                else
+                    fallbackPick = fallbackPick or tool
+                end
+            end
+        end
+    end
+    pick = pick or profiled or fallbackPick
+
+    if pick then
+        hum:EquipTool(pick)
+        return pick
+    end
+    return equipped
+end
+
+local StabilizerOn = false
+
+local function StabilizeCharacter(hrp)
+    local bv = hrp:FindFirstChild("FarmStabilizer")
+    if not bv then
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "FarmStabilizer"
+        bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        bv.Velocity = Vector3.zero
+        bv.Parent = hrp
+    end
+    bv.Velocity = Vector3.zero
+    StabilizerOn = true
+end
+
+local function DropStabilizer()
+    if not StabilizerOn then return end
+    StabilizerOn = false
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local bv = hrp and hrp:FindFirstChild("FarmStabilizer")
+    if bv then bv:Destroy() end
+end
+
+local function OwnsPart(part)
+    if isnetworkowner then
+        local ok, owned = pcall(isnetworkowner, part)
+        if ok then return owned == true end
+    end
+    local ok, age = pcall(function() return part.ReceiveAge end)
+    if ok and type(age) == "number" then return age == 0 end
+    return nil
+end
+
+local function Release(mob)
+    local rec = Bring.pinned[mob]
+    if not rec then return end
+    Bring.pinned[mob] = nil
+    pcall(f
