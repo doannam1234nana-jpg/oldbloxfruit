@@ -2251,4 +2251,864 @@ local function UpdateBring()
     end
 
     local now = tick()
-    local t
+    local total, held = 0, 0
+    local candidate, candidateDist = nil, math.huge
+
+    for _, m in ipairs(mobs) do
+        if Bring.anchor and (m.root.Position - Bring.anchor).Magnitude <= radius then
+            total = total + 1
+            local owned = OwnsPart(m.root)
+            Bring.ownershipKnown = owned ~= nil
+
+            if owned ~= false then
+                Bring.lostAt[m.mob] = nil
+                Bring.fails[m.mob] = nil
+                Pin(m.mob, m.hum, m.root, Bring.anchor)
+                held = held + 1
+            else
+                if Bring.pinned[m.mob] then
+                    local lostAt = Bring.lostAt[m.mob] or now
+                    Bring.lostAt[m.mob] = lostAt
+                    if now - lostAt < 0.25 then
+                        Pin(m.mob, m.hum, m.root, Bring.anchor)
+                    else
+                        Release(m.mob)
+                    end
+                end
+                if not m.root.Anchored and now >= (Bring.retryAt[m.mob] or 0) then
+                    local dist = (hrp.Position - m.root.Position).Magnitude
+                    if dist < candidateDist then
+                        candidate, candidateDist = m, dist
+                    end
+                end
+            end
+        else
+            Release(m.mob)
+        end
+    end
+    Bring.total, Bring.held = total, held
+
+    local claim = Bring.claim
+    if claim then
+        local _, root = GetAlive(claim.mob)
+        if not root or OwnsPart(root) ~= false then
+            Bring.claim = nil
+        elseif (claim.arrivedAt and now - claim.arrivedAt > Cfg.ClaimTimeout)
+            or (not claim.arrivedAt and now - claim.startedAt > 3) then
+            local fails = (Bring.fails[claim.mob] or 0) + 1
+            Bring.fails[claim.mob] = fails
+            Bring.retryAt[claim.mob] = now + Cfg.ClaimRetry * fails
+            Bring.claim = nil
+        end
+    end
+
+    local chestTp = Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng"
+    if IsDodgingLowHP or chestTp or CollectingFruits or Cfg.AutoSaber then
+        Bring.claim = nil
+    elseif not Bring.claim and candidate and now >= (Bring.retryAt[candidate.mob] or 0) then
+        Bring.claim = { mob = candidate.mob, root = candidate.root, startedAt = now }
+    end
+end
+
+RegisterConnection({ Disconnect = ReleaseAll })
+
+RegisterConnection(RunService.Heartbeat:Connect(function()
+    SafeRun("bring", UpdateBring)
+end))
+
+local CharParts, CharPartsFor, CharPartsAt = {}, nil, 0
+
+local function RefreshCharParts(char)
+    table.clear(CharParts)
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then table.insert(CharParts, part) end
+    end
+    CharPartsFor, CharPartsAt = char, tick()
+end
+
+RegisterConnection(RunService.Stepped:Connect(function()
+    for _, rec in pairs(Bring.pinned) do
+        for _, part in ipairs(rec.parts) do
+            if part.Parent then part.CanCollide = false end
+        end
+    end
+
+    local combatActive = HubRunning and (Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses or Cfg.AutoSaber)
+    if combatActive and not (Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng") and not CollectingFruits then
+        local char = LocalPlayer.Character
+        if char then
+            if CharPartsFor ~= char or tick() - CharPartsAt > 2 then RefreshCharParts(char) end
+            for _, part in ipairs(CharParts) do part.CanCollide = false end
+        end
+    end
+end))
+
+-- ==========================================
+-- FAST ATTACK
+-- ==========================================
+local function WantedName()
+    if IsTargetingBoss then return CurrentTarget and CurrentTarget.Name end
+    if Cfg.AutoFarm then
+        local q = GetCurrentQuestInfo()
+        return q and q.Enemy
+    end
+    return nil
+end
+
+local function ScanReach(origin, name)
+    local folder = workspace:FindFirstChild("Enemies")
+    if not folder then return false, false end
+
+    local inReach, damaged = false, false
+    for _, mob in ipairs(folder:GetChildren()) do
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local root = mob:FindFirstChild("HumanoidRootPart")
+        if hum and root and (root.Position - origin).Magnitude <= Cfg.AttackReach then
+            local before = Attack.health[hum]
+            if before and hum.Health < before then damaged = true end
+            Attack.health[hum] = hum.Health
+            if mob.Name == name and hum.Health > 0 then inReach = true end
+        end
+    end
+    return inReach, damaged
+end
+
+local VirtualInputManager = nil
+pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
+
+local function ClickScreen()
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local size = cam.ViewportSize
+    local x, y = size.X * 0.5, size.Y * 0.62
+
+    if VirtualInputManager then
+        local ok = pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+        if ok then return true end
+    end
+    if mouse1click then
+        local ok = pcall(mouse1click)
+        return ok
+    end
+    return false
+end
+
+local LADDER_WITH_PROFILE = { "remote", "activate", "click" }
+local LADDER_NO_PROFILE = { "activate", "click" }
+
+local function PickMethod(tool, profile)
+    local mode = Cfg.AttackMethod
+    if mode == "Remote" then return (profile and "remote" or "activate"), nil end
+    if mode == "Activate" then return "activate", nil end
+    if mode == "Click" then return "click", nil end
+
+    local ladder = profile and LADDER_WITH_PROFILE or LADDER_NO_PROFILE
+    local rung = Attack.rung[tool.Name] or 1
+    if rung > #ladder then
+        rung = 1
+        Attack.rung[tool.Name] = 1
+    end
+    return ladder[rung], ladder
+end
+
+local function UpdateAttack()
+    local combat = Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses or AutoSaberCombat
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    local name = combat and WantedName() or nil
+
+    local attackAllowed = Cfg.FastAttack or AutoSaberCombat
+    if not (HubRunning and attackAllowed and hrp and hum and hum.Health > 0 and tool and name and not CollectingFruits) then
+        Attack.burstStart = nil
+        return
+    end
+
+    local now = tick()
+    local inReach, damaged = ScanReach(hrp.Position, name)
+
+    local profile, remote = ResolveProfile(tool)
+    local method, ladder = PickMethod(tool, profile)
+    Attack.weapon, Attack.method, Attack.known = tool.Name, method, profile ~= nil
+
+    if damaged then
+        Attack.confirmed = Attack.confirmed + 1
+        Attack.lastDamageAt = now
+        local worked = Attack.worked[tool.Name]
+        if not worked then
+            worked = {}
+            Attack.worked[tool.Name] = worked
+        end
+        worked[method] = true
+    end
+    if not inReach then
+        Attack.burstStart = nil
+        return
+    end
+    Attack.burstStart = Attack.burstStart or now
+
+    local stall = Cfg.StallResync
+    if stall > 0 and now - math.max(Attack.burstStart, Attack.lastDamageAt) > stall then
+        local worked = Attack.worked[tool.Name]
+        if ladder and not (worked and worked[method]) then
+            Attack.rung[tool.Name] = (Attack.rung[tool.Name] or 1) + 1
+            Attack.switches = Attack.switches + 1
+        end
+        Attack.step = 1
+        Attack.nextAt = now + Cfg.ComboResetTime + 0.1
+        Attack.burstStart = Attack.nextAt
+        Attack.resyncs = Attack.resyncs + 1
+        return
+    end
+
+    if now < Attack.nextAt then return end
+
+    local resetAfter = math.max(Cfg.ComboResetTime, Attack.lastDelay + 0.6)
+    if tool ~= Attack.tool or now - Attack.last > resetAfter then
+        Attack.step = 1
+        Attack.tool = tool
+    end
+
+    local delay
+    if method == "remote" and profile then
+        if Attack.step > profile.combo then Attack.step = 1 end
+        local sentStep = Attack.step
+        if profile.m1Tag then
+            remote:FireServer("M1", sentStep)
+        else
+            remote:FireServer(sentStep)
+        end
+        delay = (profile.after[sentStep] or 0.3) * (tonumber(Cfg.AttackScale) or 1)
+        if sentStep >= profile.combo then delay = delay + (tonumber(Cfg.FinisherDelay) or 0) end
+        Attack.step = sentStep % profile.combo + 1
+    elseif method == "activate" then
+        tool:Activate()
+        delay = tonumber(Cfg.AttackDelay) or 0.18
+    else
+        ClickScreen()
+        delay = tonumber(Cfg.AttackDelay) or 0.18
+    end
+    delay = math.max(delay, 0.05)
+
+    Attack.sent = Attack.sent + 1
+    Attack.last = now
+    Attack.lastDelay = delay
+    Attack.nextAt = now + delay
+end
+
+RegisterConnection(RunService.Heartbeat:Connect(function()
+    SafeRun("attack", UpdateAttack)
+end))
+
+-- ==========================================
+-- LUỒNG DI CHUYỂN TRÊN ĐẦU & XIN QUYỀN VẬT LÝ
+-- ==========================================
+local function UpdateMovement(dt)
+    local isCombatActive = Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses or Cfg.AutoSaber
+    if not (HubRunning and isCombatActive) then
+        DropStabilizer()
+        return
+    end
+    if CollectingFruits or (Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng") then return end
+
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not (hrp and hum and hum.Health > 0) then return end
+
+    StabilizeCharacter(hrp)
+
+    -- Khi Auto Saber đang giải đố (chưa tới pha đánh boss), luồng Auto Saber tự điều khiển vị trí
+    if Cfg.AutoSaber and not AutoSaberCombat then
+        return
+    end
+
+    if Cfg.SafeDodge then
+        local hpRatio = hum.Health / math.max(hum.MaxHealth, 1)
+        if hpRatio < 0.35 then
+            IsDodgingLowHP = true
+        elseif hpRatio > 0.75 then
+            IsDodgingLowHP = false
+        end
+    else
+        IsDodgingLowHP = false
+    end
+
+    local claim = Bring.claim
+    if claim and not IsDodgingLowHP and claim.root.Parent then
+        local goal = claim.root.Position + Vector3.new(0, 6, 0)
+        MoveToTarget(hrp, CFrame.new(goal) * LookDown, dt)
+        if not claim.arrivedAt and (hrp.Position - goal).Magnitude <= 8 then
+            claim.arrivedAt = tick()
+        end
+        return
+    end
+
+    local eHum, eRoot = GetAlive(CurrentTarget)
+    if CurrentTarget and not eHum then
+        CurrentTarget = nil
+        IsTargetingBoss = false
+    end
+
+    local basePos = nil
+    if not IsTargetingBoss and Bring.anchor and Bring.held > 0 then
+        basePos = Bring.anchor
+    elseif eRoot then
+        basePos = eRoot.Position
+    elseif HoverPos then
+        basePos = HoverPos
+    end
+    if not basePos then return end
+
+    local distAbove = IsDodgingLowHP and 28 or (IsTargetingBoss and Cfg.BossHeight or Cfg.MobHeight)
+    MoveToTarget(hrp, CFrame.new(basePos + Vector3.new(0, distAbove, 0)) * LookDown, dt)
+end
+
+RegisterConnection(RunService.Heartbeat:Connect(function(dt)
+    SafeRun("move", UpdateMovement, dt)
+end))
+
+-- ==========================================
+-- 8. LOGIC AUTO SABER (FULL PUZZLE + BOSS)
+-- ==========================================
+local function IsPlateLimeGreen(btn)
+    if not (btn and btn:IsA("BasePart")) then return false end
+    if btn.BrickColor == BrickColor.new("Lime green") or btn.BrickColor.Name == "Lime green" then
+        return true
+    end
+    local c = btn.Color
+    return (c.G > 0.75 and c.R < 0.35 and c.B < 0.35)
+end
+
+local function FindToolOwned(toolName)
+    local char = LocalPlayer.Character
+    if char then
+        for _, v in ipairs(char:GetChildren()) do
+            if v:IsA("Tool") and (v.Name == toolName or string.find(v.Name, toolName, 1, true)) then
+                return v
+            end
+        end
+    end
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        for _, v in ipairs(bp:GetChildren()) do
+            if v:IsA("Tool") and (v.Name == toolName or string.find(v.Name, toolName, 1, true)) then
+                return v
+            end
+        end
+    end
+    return nil
+end
+
+local function EquipSpecificTool(toolName)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil end
+
+    local tool = FindToolOwned(toolName)
+    if tool then
+        if tool.Parent ~= char then
+            hum:EquipTool(tool)
+        end
+        return tool
+    end
+    return nil
+end
+
+local function TweenSaberTo(targetPos)
+    while HubRunning and Cfg.AutoSaber do
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hrp and hum and hum.Health > 0 then
+            local diff = targetPos - hrp.Position
+            local dist = diff.Magnitude
+            if dist <= 3.5 then
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.CFrame = CFrame.new(targetPos)
+                return true
+            end
+            local dt = task.wait()
+            local speed = math.max(250, tonumber(Cfg.TweenSpeed) or 450)
+            local step = math.min(dist, speed * dt)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.CFrame = CFrame.new(hrp.Position + diff.Unit * step)
+        else
+            task.wait(0.2)
+        end
+    end
+    return false
+end
+
+local function PickupWorldItem(worldObj, toolName, label)
+    if FindToolOwned(toolName) then
+        return true
+    end
+    if not worldObj then
+        SaberStatusText = "Không tìm thấy " .. label .. " trong Map!"
+        return false
+    end
+
+    local part = worldObj:IsA("BasePart") and worldObj or worldObj:FindFirstChildWhichIsA("BasePart", true)
+    if not part then
+        SaberStatusText = label .. " không có BasePart!"
+        return false
+    end
+
+    local t0 = tick()
+    while HubRunning and Cfg.AutoSaber and not FindToolOwned(toolName) and tick() - t0 < 4 do
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and part.Parent then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.CFrame = part.CFrame + Vector3.new(0, 1.5, 0)
+            if firetouchinterest then
+                pcall(function()
+                    firetouchinterest(hrp, part, 0)
+                    firetouchinterest(hrp, part, 1)
+                end)
+            end
+            local prompt = worldObj:FindFirstChildWhichIsA("ProximityPrompt", true)
+            if prompt and fireproximityprompt then
+                pcall(fireproximityprompt, prompt)
+            end
+        end
+        task.wait(0.15)
+    end
+    return FindToolOwned(toolName) ~= nil
+end
+
+local function FindBossInEnemies(bossName)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    local exact = enemies:FindFirstChild(bossName)
+    if exact and GetAlive(exact) then return exact end
+    for _, mob in ipairs(enemies:GetChildren()) do
+        if (mob.Name == bossName or string.find(mob.Name, bossName, 1, true)) and GetAlive(mob) then
+            return mob
+        end
+    end
+    return nil
+end
+
+local function KillSaberBoss(bossName, fallbackPos)
+    AutoSaberCombat = true
+    IsTargetingBoss = true
+    CurrentTarget = nil
+    HoverPos = nil
+
+    while HubRunning and Cfg.AutoSaber do
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hrp and hum and hum.Health > 0 then
+            EnsureBusoActive()
+            EquipWeapon()
+
+            local boss = FindBossInEnemies(bossName)
+            if boss then
+                CurrentTarget = boss
+                IsTargetingBoss = true
+                HoverPos = nil
+                local bHum = boss:FindFirstChildOfClass("Humanoid")
+                local hpStr = bHum and string.format(" (HP: %d/%d)", math.floor(bHum.Health), math.floor(bHum.MaxHealth)) or ""
+                SaberStatusText = "Đang đánh boss: " .. bossName .. hpStr
+            else
+                -- Nếu đã từng khóa mục tiêu boss và boss vừa chết -> thoát vòng lặp
+                if CurrentTarget ~= nil then
+                    CurrentTarget = nil
+                    break
+                end
+                local spawnPos = NearestSpawnPos(bossName, hrp.Position) or fallbackPos
+                HoverPos = spawnPos
+                SaberStatusText = "Đang chờ boss " .. bossName .. " spawn..."
+            end
+        end
+        task.wait(0.2)
+    end
+
+    AutoSaberCombat = false
+    CurrentTarget = nil
+    IsTargetingBoss = false
+    HoverPos = nil
+end
+
+function StartAutoSaber()
+    if AutoSaberThread then
+        pcall(task.cancel, AutoSaberThread)
+        AutoSaberThread = nil
+    end
+
+    AutoSaberThread = RegisterThread(function()
+        SafeRun("autosaber", function()
+            local map = workspace:WaitForChild("Map", 10)
+            local jungle = map and map:FindFirstChild("Jungle")
+            local desert = map and map:FindFirstChild("Desert")
+
+            -- BƯỚC 1: 5 NÚT QUESTPLATES Ở JUNGLE
+            local plates = jungle and jungle:FindFirstChild("QuestPlates")
+            if plates then
+                for i = 1, 5 do
+                    if not (HubRunning and Cfg.AutoSaber) then return end
+                    local plate = plates:FindFirstChild("Plate" .. i)
+                    local btn = plate and plate:FindFirstChild("Button")
+                    if btn and btn:IsA("BasePart") then
+                        if IsPlateLimeGreen(btn) then
+                            SaberStatusText = string.format("Bước 1/9: Plate%d đã Lime green -> Next", i)
+                            task.wait(0.1)
+                        else
+                            SaberStatusText = string.format("Bước 1/9: Đang tween tới Plate%d...", i)
+                            TweenSaberTo(btn.Position + Vector3.new(0, 2.5, 0))
+                            local t0 = tick()
+                            while HubRunning and Cfg.AutoSaber and not IsPlateLimeGreen(btn) and tick() - t0 < 2.5 do
+                                local char = LocalPlayer.Character
+                                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                                if hrp then
+                                    hrp.AssemblyLinearVelocity = Vector3.zero
+                                    hrp.CFrame = CFrame.new(btn.Position + Vector3.new(0, 1.5, 0))
+                                    if firetouchinterest then
+                                        pcall(function()
+                                            firetouchinterest(hrp, btn, 0)
+                                            firetouchinterest(hrp, btn, 1)
+                                        end)
+                                    end
+                                end
+                                task.wait(0.15)
+                            end
+                        end
+                    end
+                end
+            end
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 2: NHẶT TORCH Ở JUNGLE
+            SaberStatusText = "Bước 2/9: TP tới Jungle.Torch và nhặt đuốc..."
+            local torchWorld = jungle and jungle:FindFirstChild("Torch")
+            PickupWorldItem(torchWorld, "Torch", "Jungle.Torch")
+            task.wait(0.25)
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 3: ĐỐT LỬA Ở DESERT.BURN.FIRE
+            SaberStatusText = "Bước 3/9: TP tới Desert.Burn.Fire & cầm Torch đốt cửa..."
+            local burn = desert and desert:FindFirstChild("Burn")
+            local fireObj = burn and burn:FindFirstChild("Fire")
+            local firePart = fireObj and (fireObj:IsA("BasePart") and fireObj or fireObj:FindFirstChildWhichIsA("BasePart", true))
+            if firePart then
+                local t0 = tick()
+                while HubRunning and Cfg.AutoSaber and tick() - t0 < 2.0 do
+                    local char = LocalPlayer.Character
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        hrp.CFrame = firePart.CFrame + Vector3.new(0, 2, 0)
+                    end
+                    local equippedTorch = EquipSpecificTool("Torch")
+                    if firetouchinterest then
+                        pcall(function()
+                            if hrp then
+                                firetouchinterest(hrp, firePart, 0)
+                                firetouchinterest(hrp, firePart, 1)
+                            end
+                            local handle = equippedTorch and equippedTorch:FindFirstChild("Handle")
+                            if handle then
+                                firetouchinterest(handle, firePart, 0)
+                                firetouchinterest(handle, firePart, 1)
+                            end
+                        end)
+                    end
+                    task.wait(0.15)
+                end
+            end
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 4: NHẶT CUP Ở DESERT
+            SaberStatusText = "Bước 4/9: TP tới Desert.Cup và nhặt cốc..."
+            local cupWorld = desert and desert:FindFirstChild("Cup")
+            PickupWorldItem(cupWorld, "Cup", "Desert.Cup")
+            task.wait(0.25)
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 5: CẦM CUP + TP ĐÚNG TỌA ĐỘ HỨNG NƯỚC ĐỢI 3S + SHANKPUZZLEREQUEST
+            SaberStatusText = "Bước 5/9: Cầm Cup & TP tới điểm hứng nước (đợi 3s)..."
+            local iceCupCFrame = CFrame.lookAt(
+                Vector3.new(1397.58, 38.05, -1320.27),
+                Vector3.new(1396.59, 38.05, -1320.40)
+            )
+            local tCup = tick()
+            while HubRunning and Cfg.AutoSaber and tick() - tCup < 3.0 do
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = iceCupCFrame
+                end
+                EquipSpecificTool("Cup")
+                task.wait(0.1)
+            end
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            SaberStatusText = "Bước 5/9: Gọi remote ShankPuzzleRequest..."
+            local remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+            local shankRemote = remotes and remotes:FindFirstChild("ShankPuzzleRequest")
+            if shankRemote and shankRemote:IsA("RemoteFunction") then
+                pcall(function() shankRemote:InvokeServer() end)
+            end
+            task.wait(0.5)
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 6: GỌI REMOTE RICHMANREQUEST("Talk") LẦN 1
+            SaberStatusText = "Bước 6/9: Nói chuyện với Rich Man (Talk)..."
+            local richManRemote = remotes and remotes:FindFirstChild("RichManRequest")
+            if richManRemote and richManRemote:IsA("RemoteFunction") then
+                pcall(function() richManRemote:InvokeServer("Talk") end)
+            end
+            task.wait(0.5)
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 7: ĐÁNH BOSS MOB LEADER + GỌI LẠI RICHMANREQUEST("Talk")
+            SaberStatusText = "Bước 7/9: Tìm và hạ gục Boss Mob Leader..."
+            KillSaberBoss("Mob Leader", Vector3.new(-2850, 20, 5350))
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            SaberStatusText = "Bước 7/9: Đã hạ Mob Leader -> Gọi RichManRequest(Talk) nhận Relic..."
+            task.wait(0.4)
+            if richManRemote and richManRemote:IsA("RemoteFunction") then
+                pcall(function() richManRemote:InvokeServer("Talk") end)
+            end
+            task.wait(0.8)
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 8: CẦM RELIC & TP TỚI CỬA SABER EXPERT Ở JUNGLE
+            SaberStatusText = "Bước 8/9: Cầm Relic & TP tới cửa Saber Expert..."
+            local relicDoorCFrame = CFrame.lookAt(
+                Vector3.new(-1406.57, 30.55, 4.56),
+                Vector3.new(-1407.07, 30.55, 3.69)
+            )
+            local tRelic = tick()
+            while HubRunning and Cfg.AutoSaber and tick() - tRelic < 1.5 do
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = relicDoorCFrame
+                end
+                EquipSpecificTool("Relic")
+                task.wait(0.1)
+            end
+
+            if not (HubRunning and Cfg.AutoSaber) then return end
+
+            -- BƯỚC 9: KILL BOSS SABER EXPERT
+            SaberStatusText = "Bước 9/9: Đang hạ gục Saber Expert..."
+            KillSaberBoss("Saber Expert", Vector3.new(-1406.57, 30.55, 4.56))
+
+            if HubRunning and Cfg.AutoSaber then
+                StopAutoSaber("Hoàn thành Auto Saber! Đã hạ gục Saber Expert.")
+                WindUI:Notify({
+                    Title = "Auto Saber",
+                    Content = "Đã hoàn thành toàn bộ chuỗi nhiệm vụ và hạ gục Saber Expert!",
+                    Duration = 5
+                })
+            end
+        end)
+    end)
+end
+
+-- ==========================================
+-- LUỒNG ĐIỀU PHỐI AUTO BOSS & AUTO FARM
+-- ==========================================
+RegisterThread(function()
+    while HubRunning and task.wait(0.2) do
+        local isBossMode = Cfg.AutoBoss or Cfg.AutoAllBosses
+        local isFarmMode = Cfg.AutoFarm
+
+        if (isBossMode or isFarmMode) and not CollectingFruits and not Cfg.AutoSaber then
+            SafeRun("coordinator", function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local enemiesFolder = workspace:FindFirstChild("Enemies")
+                if not (hrp and hum and hum.Health > 0 and enemiesFolder) then return end
+
+                EnsureBusoActive()
+                EquipWeapon()
+
+                -- 1. ƯU TIÊN BOSS
+                if isBossMode then
+                    local foundBoss = nil
+
+                    for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+                        if GetAlive(enemy) then
+                            if Cfg.AutoAllBosses then
+                                if enemy:GetAttribute("IsBoss") == true then
+                                    foundBoss = enemy
+                                    break
+                                end
+                            elseif enemy.Name == Cfg.SelectedBoss then
+                                foundBoss = enemy
+                                break
+                            end
+                        end
+                    end
+
+                    if foundBoss then
+                        CurrentTarget = foundBoss
+                        IsTargetingBoss = true
+                        HoverPos = nil
+                        local bq = QuestCatalog.byBoss[foundBoss.Name]
+                        if Cfg.BossQuest and Cfg.AutoQuest and bq and GetPlayerLevel() >= bq.LevelReq then
+                            local status = QuestStatus(bq)
+                            if status ~= "active" then ClaimQuest(bq, status) end
+                        end
+                        return
+                    end
+
+                    if not isFarmMode then
+                        CurrentTarget = nil
+                        IsTargetingBoss = false
+                        HoverPos = (Cfg.UseSpawnFallback and Cfg.AutoBoss) and NearestSpawnPos(Cfg.SelectedBoss, hrp.Position) or nil
+                        return
+                    end
+                end
+
+                -- 2. FARM QUÁI THƯỜNG
+                if isFarmMode then
+                    IsTargetingBoss = false
+                    local questInfo = GetCurrentQuestInfo()
+                    if not questInfo then
+                        CurrentTarget = nil
+                        HoverPos = nil
+                        return
+                    end
+
+                    if CurrentTarget and CurrentTarget.Name ~= questInfo.Enemy then
+                        CurrentTarget = nil
+                    end
+
+                    if Cfg.AutoQuest then
+                        local status = QuestStatus(questInfo)
+                        if status ~= "active" then ClaimQuest(questInfo, status) end
+                    end
+
+                    if not GetAlive(CurrentTarget) then
+                        CurrentTarget = nil
+                        local shortestDist = math.huge
+                        for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+                            if enemy.Name == questInfo.Enemy then
+                                local eHum, eRoot = GetAlive(enemy)
+                                if eHum then
+                                    local dist = (hrp.Position - eRoot.Position).Magnitude
+                                    if dist < shortestDist then
+                                        shortestDist = dist
+                                        CurrentTarget = enemy
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if CurrentTarget then
+                        HoverPos = nil
+                    elseif Cfg.UseSpawnFallback then
+                        HoverPos = NearestSpawnPos(questInfo.Enemy, hrp.Position)
+                    else
+                        HoverPos = nil
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- ==========================================
+-- UI THEO DÕI (cuối tab Auto Farm)
+-- ==========================================
+local CombatStatus = FarmTab:Paragraph({ Title = "Bring / Fast Attack / Quest", Desc = "Chưa chạy" })
+
+FarmTab:Slider({
+    Title = "Nghỉ Thêm Sau Đòn Cuối Combo (giây)",
+    Step = 0.05,
+    Value = { Min = 0, Max = 1, Default = Cfg.FinisherDelay },
+    Callback = function(Value)
+        Cfg.FinisherDelay = tonumber(Value) or 0
+        SaveConfig()
+    end
+})
+
+RegisterThread(function()
+    local sent, confirmed, at = 0, 0, tick()
+    while HubRunning and task.wait(1) do
+        local span = math.max(tick() - at, 0.001)
+        SafeRun("status", function()
+            CombatStatus:SetDesc(string.format(
+                "Đang giữ quyền: %d/%d quái%s\nVũ khí: %s | Gửi đòn: %s (%s) | Tự đổi phương thức: %d lần\nGửi: %.1f đòn/s | Quái mất máu: %.1f lần/s | Đồng bộ lại: %d\nQuest: nhận %d | từ chối %d | phản hồi cuối: %s%s",
+                Bring.held, Bring.total,
+                Bring.ownershipKnown and "" or " (không kiểm tra được quyền)",
+                tostring(Attack.weapon or "-"), tostring(Attack.method or "-"),
+                Attack.known and "profile từ dump" or "không có profile",
+                Attack.switches,
+                (Attack.sent - sent) / span, (Attack.confirmed - confirmed) / span, Attack.resyncs,
+                QuestRuntime.accepted, QuestRuntime.rejected, QuestRuntime.lastResult,
+                QuestState.known and "" or " | chưa nhận QuestUpdate (đang đọc GUI)"))
+        end)
+        sent, confirmed, at = Attack.sent, Attack.confirmed, tick()
+    end
+end)
+
+-- ==========================================
+-- LUỒNG AUTO CHEST
+-- ==========================================
+RegisterThread(function()
+    while HubRunning and task.wait(0.25) do
+        if Cfg.AutoChest and not CollectingFruits and not Cfg.AutoSaber then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local chestsFolder = workspace:FindFirstChild("Chests")
+                if not (hrp and chestsFolder) then return end
+
+                for _, chest in ipairs(chestsFolder:GetChildren()) do
+                    if not (HubRunning and Cfg.AutoChest) or CollectingFruits or Cfg.AutoSaber then break end
+
+                    local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
+                    if part and part.Transparency < 0.95 and (part:FindFirstChildOfClass("TouchTransmitter") or chest:FindFirstChildWhichIsA("TouchTransmitter", true)) then
+                        if Cfg.ChestMode == "TP Thẳng" then
+                            hrp.CFrame = part.CFrame
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                firetouchinterest(hrp, part, 1)
+                            end
+                            task.wait(0.12)
+                        else
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                task.wait()
+                                firetouchinterest(hrp, part, 1)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+WindUI:Notify({
+    Title = "Cross Guild Hub",
+    Content = QuestCatalog.total .. " quest • " .. SpawnCount .. " điểm spawn" .. (ConfigLoadedFromDisk and " • đã tải config" or ""),
+    Duration = 5
+})
