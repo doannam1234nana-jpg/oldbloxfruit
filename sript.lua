@@ -1993,4 +1993,82 @@ RegisterThread(function()
                     end
                 end
             end)
-     
+        end
+    end
+end)
+
+-- ==========================================
+-- UI THEO DÕI (cuối tab Auto Farm)
+-- ==========================================
+local CombatStatus = FarmTab:Paragraph({ Title = "Bring / Fast Attack / Quest", Desc = "Chưa chạy" })
+
+FarmTab:Slider({
+    Title = "Nghỉ Thêm Sau Đòn Cuối Combo (giây)",
+    Step = 0.05,
+    Value = { Min = 0, Max = 1, Default = 0 },
+    Callback = function(Value) Cfg.FinisherDelay = tonumber(Value) or 0 end
+})
+
+RegisterThread(function()
+    local sent, confirmed, at = 0, 0, tick()
+    while HubRunning and task.wait(1) do
+        local span = math.max(tick() - at, 0.001)
+        SafeRun("status", function()
+            CombatStatus:SetDesc(string.format(
+                "Đang giữ: %d/%d quái%s\nVũ khí: %s | Gửi đòn: %s (%s) | Tự đổi phương thức: %d lần\nGửi: %.1f đòn/s | Quái mất máu: %.1f lần/s | Đồng bộ lại: %d\nQuest: nhận %d | từ chối %d | phản hồi cuối: %s%s",
+                Bring.held, Bring.total,
+                Bring.ownershipKnown and "" or " (không kiểm tra được quyền)",
+                tostring(Attack.weapon or "-"), tostring(Attack.method or "-"),
+                Attack.known and "profile từ dump" or "không có profile",
+                Attack.switches,
+                (Attack.sent - sent) / span, (Attack.confirmed - confirmed) / span, Attack.resyncs,
+                QuestRuntime.accepted, QuestRuntime.rejected, QuestRuntime.lastResult,
+                QuestState.known and "" or " | chưa nhận QuestUpdate (đang đọc GUI)"))
+        end)
+        sent, confirmed, at = Attack.sent, Attack.confirmed, tick()
+    end
+end)
+
+-- ==========================================
+-- LUỒNG AUTO CHEST (Workspace.Chests: Part, chỉ rương còn TouchInterest là nhặt được)
+-- ==========================================
+RegisterThread(function()
+    while HubRunning and task.wait(0.25) do
+        if Cfg.AutoChest then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local chestsFolder = workspace:FindFirstChild("Chests")
+                if not (hrp and chestsFolder) then return end
+
+                for _, chest in ipairs(chestsFolder:GetChildren()) do
+                    if not (HubRunning and Cfg.AutoChest) then break end
+
+                    local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
+                    if part and part.Transparency < 0.95 and (part:FindFirstChildOfClass("TouchTransmitter") or chest:FindFirstChildWhichIsA("TouchTransmitter", true)) then
+                        if Cfg.ChestMode == "TP Thẳng" then
+                            hrp.CFrame = part.CFrame
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                firetouchinterest(hrp, part, 1)
+                            end
+                            task.wait(0.12)
+                        else
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                task.wait()
+                                firetouchinterest(hrp, part, 1)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+WindUI:Notify({
+    Title = "Cross Guild Hub v3.1",
+    Content = QuestCatalog.total .. " quest • " .. SpawnCount .. " điểm spawn • " .. (#MissingRemotes == 0 and "đủ remote" or ("thiếu " .. #MissingRemotes .. " remote")),
+    Duration = 5
+})
