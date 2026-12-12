@@ -2059,4 +2059,30 @@ RegisterThread(function()
                     if not (HubRunning and Cfg.AutoChest) then break end
 
                     local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
-                    if part and part.Transparency < 0.95 and (part:FindFirstChildOfClass("TouchTransmitter") or chest:FindFirstChildWhichIsA("To
+                    if part and part.Transparency < 0.95 and (part:FindFirstChildOfClass("TouchTransmitter") or chest:FindFirstChildWhichIsA("TouchTransmitter", true)) then
+                        if Cfg.ChestMode == "TP Thẳng" then
+                            hrp.CFrame = part.CFrame
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                firetouchinterest(hrp, part, 1)
+                            end
+                            task.wait(0.12)
+                        else
+                            if firetouchinterest then
+                                firetouchinterest(hrp, part, 0)
+                                task.wait()
+                                firetouchinterest(hrp, part, 1)
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+WindUI:Notify({
+    Title = "Cross Guild Hub v3.1",
+    Content = QuestCatalog.total .. " quest • " .. SpawnCount .. " điểm spawn • " .. (#MissingRemotes == 0 and "đủ remote" or ("thiếu " .. #MissingRemotes .. " remote")),
+    Duration = 5
+})
