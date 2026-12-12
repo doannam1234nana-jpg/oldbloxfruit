@@ -1,8 +1,6 @@
 --[[
-    Cross Guild Hub v3.1
-    Dữ liệu game lấy từ dump: PlaceId 75616037906915 | GameId 10699717804 | 2026-12-12 13:13
-    (Tree.txt, Remotes.txt, Scripts_All.txt). Mỗi giá trị phụ thuộc game có ghi nguồn bên cạnh.
-    "UNVERIFIED" = dump không có đủ dữ liệu để xác nhận, script sẽ tự kiểm tra lúc chạy.
+    Cross Guild Hub (Farm Old + Buy Styles + TP Player + Fruit ESP/Collect + Auto Save + Auto Saber)
+    Dữ liệu game lấy từ dump: PlaceId 75616037906915 | GameId 10699717804
 ]]
 
 -- ==========================================
@@ -31,18 +29,173 @@ end
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local Window = nil
 
+-- ==========================================
+-- 1. CẤU HÌNH & AUTO LƯU / TẢI CONFIG
+-- ==========================================
+local HttpService = game:GetService("HttpService")
+local CONFIG_FOLDER = "CrossGuildWindUI"
+local CONFIG_FILE = CONFIG_FOLDER .. "/Config.json"
+
+local DEFAULT_CONFIG = {
+    AutoFarm = false,
+    MoveMode = "TP Thẳng",
+    AutoQuest = true,
+    AutoAbandon = true,
+    UseSpawnFallback = true,
+    AutoBuso = true,
+    InfEnergy = true,
+    InfGeppo = false,
+
+    -- Fast Attack
+    FastAttack = true,
+    AttackMethod = "Auto",
+    AttackScale = 1.0,
+    AttackDelay = 0.18,
+
+    -- Bring Mob (Bản gốc)
+    BringMob = true,
+    BringRadius = 160,
+
+    -- Độ cao đứng trên đầu quái
+    MobHeight = 9.5,
+    BossHeight = 11.5,
+    SafeDodge = true,
+
+    -- Auto Boss & Auto Saber
+    AutoBoss = false,
+    AutoAllBosses = false,
+    BossQuest = true,
+    SelectedBoss = "The Gorilla King",
+    AutoSaber = false,
+
+    -- Auto Rương & Stats
+    AutoChest = false,
+    ChestMode = "Không TP (Cách cũ)",
+    AutoStats = false,
+    StatChoices = {"Melee", "Defense"},
+    StatAmount = 1,
+
+    -- Trái Ác Quỷ & ESP
+    EspFruit = false,
+
+    -- Shop & Hiển thị
+    AutoRandomFruit = false,
+    AutoCandyRandomFruit = false,
+    RemoveFog = false,
+
+    -- Tốc độ & Vũ khí
+    TweenSpeed = 650,
+    SelectedWeapon = "Auto",
+
+    -- Tinh chỉnh combo (Bản gốc)
+    AttackReach = 20,
+    ComboResetTime = 1.1,
+    FinisherDelay = 0,
+    StallResync = 2.0,
+    ClaimTimeout = 0.6,
+    ClaimRetry = 6
+}
+
+local function CloneDefaultConfig()
+    local copy = {}
+    for k, v in pairs(DEFAULT_CONFIG) do
+        if type(v) == "table" then
+            local arr = {}
+            for i, item in ipairs(v) do arr[i] = item end
+            copy[k] = arr
+        else
+            copy[k] = v
+        end
+    end
+    return copy
+end
+
+getgenv().Config = CloneDefaultConfig()
+local Cfg = getgenv().Config
+
+local CanSaveConfig = (writefile ~= nil and readfile ~= nil and isfile ~= nil)
+local PendingSaveThread = nil
+
+local function WriteConfigNow()
+    if not CanSaveConfig then return end
+    pcall(function()
+        if isfolder and makefolder and not isfolder(CONFIG_FOLDER) then
+            makefolder(CONFIG_FOLDER)
+        end
+        local payload = {}
+        for k in pairs(DEFAULT_CONFIG) do
+            if k ~= "AutoSaber" then
+                payload[k] = Cfg[k]
+            end
+        end
+        writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
+    end)
+end
+
+local function SaveConfig()
+    if not CanSaveConfig then return end
+    if PendingSaveThread then
+        pcall(task.cancel, PendingSaveThread)
+    end
+    PendingSaveThread = task.delay(0.25, function()
+        PendingSaveThread = nil
+        WriteConfigNow()
+    end)
+end
+
+local function LoadConfig()
+    if not CanSaveConfig then return false end
+    local ok, loaded = pcall(function()
+        if not isfile(CONFIG_FILE) then return nil end
+        return HttpService:JSONDecode(readfile(CONFIG_FILE))
+    end)
+    if ok and type(loaded) == "table" then
+        for k, defVal in pairs(DEFAULT_CONFIG) do
+            if k ~= "AutoSaber" then
+                local val = loaded[k]
+                if val ~= nil and type(val) == type(defVal) then
+                    if type(defVal) == "table" then
+                        local clean = {}
+                        for _, item in ipairs(val) do
+                            if type(item) == "string" then
+                                table.insert(clean, item)
+                            end
+                        end
+                        Cfg[k] = clean
+                    else
+                        Cfg[k] = val
+                    end
+                end
+            end
+        end
+        return true
+    end
+    return false
+end
+
+local ConfigLoadedFromDisk = LoadConfig()
+Cfg.AutoSaber = false
+
 getgenv().BloxHubCleanup = function()
+    if PendingSaveThread then
+        pcall(task.cancel, PendingSaveThread)
+        PendingSaveThread = nil
+    end
+    WriteConfigNow()
+
     HubRunning = false
     if getgenv().Config then
         getgenv().Config.AutoFarm = false
         getgenv().Config.AutoBoss = false
         getgenv().Config.AutoAllBosses = false
+        getgenv().Config.AutoSaber = false
         getgenv().Config.BringMob = false
         getgenv().Config.AutoChest = false
         getgenv().Config.AutoStats = false
         getgenv().Config.AutoRandomFruit = false
         getgenv().Config.AutoCandyRandomFruit = false
         getgenv().Config.InfGeppo = false
+        getgenv().Config.EspFruit = false
     end
 
     for _, hook in ipairs(CleanupHooks) do
@@ -72,66 +225,6 @@ getgenv().BloxHubCleanup = function()
     end
 end
 
--- ==========================================
--- 1. CẤU HÌNH
--- ==========================================
-getgenv().Config = {
-    AutoFarm = false,
-    MoveMode = "TP Thẳng",
-    AutoQuest = true,
-    AutoAbandon = true,       -- huỷ quest đang giữ nếu khác quest cần làm (CommF_ "AbandonQuest")
-    UseSpawnFallback = true,  -- hết quái sống thì bay tới điểm spawn (_WorldOrigin.EnemySpawns) chờ hồi sinh
-    AutoBuso = true,
-    InfEnergy = true,
-    InfGeppo = false,         -- nhảy không trung vô hạn (No CD) qua CommE
-
-    -- Fast Attack
-    FastAttack = true,
-    AttackMethod = "Auto",    -- "Auto" | "Remote" | "Activate" | "Click"
-    AttackScale = 1.0,        -- nhân vào nhịp gốc của client (1.0 = đúng nhịp client, nhỏ hơn = nhanh hơn)
-    AttackDelay = 0.18,       -- chỉ dùng cho Activate/Click và vũ khí chưa có profile
-
-    -- Bring Mob
-    BringMob = true,
-    BringRadius = 160,
-
-    -- Độ cao đứng trên đầu quái
-    MobHeight = 9.5,
-    BossHeight = 11.5,
-    SafeDodge = true,
-
-    -- Auto Boss
-    AutoBoss = false,
-    AutoAllBosses = false,
-    BossQuest = true,
-    SelectedBoss = "The Gorilla King",
-
-    -- Auto Rương & Stats
-    AutoChest = false,
-    ChestMode = "Không TP (Cách cũ)",
-    AutoStats = false,
-    StatChoices = {"Melee", "Defense"},
-    StatAmount = 1,
-
-    -- Shop & Hiển thị
-    AutoRandomFruit = false,
-    AutoCandyRandomFruit = false,
-    RemoveFog = false,
-
-    -- Tốc độ & Vũ khí
-    TweenSpeed = 650,
-    SelectedWeapon = "Auto",
-
-    -- Tinh chỉnh combo
-    AttackReach = 18,
-    ComboResetTime = 1.1,
-    FinisherDelay = 0,
-    StallResync = 2.0,
-    ClaimTimeout = 0.6,
-    ClaimRetry = 6
-}
-local Cfg = getgenv().Config
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -144,10 +237,8 @@ local LocalPlayer = Players.LocalPlayer
 -- 2. DỮ LIỆU GAME (có nguồn trong dump)
 -- ==========================================
 local GAME = {
-    PlaceId = 75616037906915, -- Remotes.txt / Tree.txt header
-    -- Player.<IntValue>: Level, AvailablePoints, Melee, Defense, Sword, Gun, "Blox Fruit", Energy, MaxEnergy (Tree.txt, khối [Players.*])
+    PlaceId = 75616037906915,
     StatNames = {"Melee", "Defense", "Sword", "Gun", "Blox Fruit"},
-    -- ShopSystem LocalScript (Scripts_All.txt dòng ~9531-9760)
     GamePassIDs = {
         ["2x Money"]       = 1987196257,
         ["2x Mastery"]     = 1985306697,
@@ -161,7 +252,6 @@ local GAME = {
         ["Change Race"]        = 3717769909,
         ["Respawn All Bosses"] = 3716937586
     },
-    -- Workspace.Map có đúng các model này (Tree.txt)
     IslandNames = {
         "Windmill", "Jungle", "Pirate", "Desert", "Ice",
         "MarineStart", "MarineBase", "Prison", "Colosseum",
@@ -174,8 +264,6 @@ if game.PlaceId ~= GAME.PlaceId then
     warn(("[CrossGuild] PlaceId %d khác bản dump (%d): dữ liệu quest/spawn có thể không khớp."):format(game.PlaceId, GAME.PlaceId))
 end
 
--- Quest dự phòng: chép từ ReplicatedStorage.Modules.Quests trong dump (chỉ các quest có quái trong map này).
--- {QuestTable, Number, LevelReq, Name, Enemy, Count}; Count == 1 là quest Boss.
 local FALLBACK_QUESTS = {
     {"BanditQuest1", 1, 0, "Bandits", "Bandit", 5},
     {"MarineQuest", 1, 0, "Trainees", "Trainee", 5},
@@ -216,7 +304,6 @@ local FALLBACK_QUESTS = {
     {"FountainQuest", 3, 675, "Cyborg", "Cyborg", 1}
 }
 
--- Quest đặc biệt (săn người / raid) không dùng cho auto farm
 local EXCLUDED_QUEST_TABLES = { PlayerHunterQuest = true, BartiloQuest = true, CitizenQuest = true }
 
 -- ==========================================
@@ -246,18 +333,19 @@ local function GetRemote(name, className)
     return nil
 end
 
-local QuestRemote          = GetRemote("QuestRequest", "RemoteFunction")        -- InvokeServer("StartQuest", {Table, Number}) -> "Accepted" | "LevelTooLow" | ...
-local CommF                = GetRemote("CommF_", "RemoteFunction")              -- InvokeServer("AbandonQuest")
-local CommE                = GetRemote("CommE", "RemoteEvent")                  -- FireServer("Dodge", "Geppo", 35..80)
-local QuestUpdateRemote    = GetRemote("QuestUpdate", "RemoteEvent")            -- OnClientEvent(payload{Info, Progress} | nil)
-local EquipBusoRemote      = GetRemote("EquipBuso", "RemoteEvent")              -- FireServer()
-local AddStatRemote        = GetRemote("RequestAddStat", "RemoteEvent")         -- UNVERIFIED: remote có trong Remotes.txt nhưng script gọi nó không decompile được
-local AddStatAltRemote     = GetRemote("AddStat", "RemoteEvent")                -- UNVERIFIED: như trên
-local BFRandomRemote       = GetRemote("BFRandom", "RemoteFunction")            -- InvokeServer("Info" | "Buy")
-local TestingEventRemote   = GetRemote("TestingEvent", "RemoteFunction")        -- Shop Kẹo: ("CandyFruit"|"Candy", "Buy", 1, 1..3)
-local AbilityTeacherRemote = GetRemote("AbilityTeacherRequest", "RemoteFunction") -- InvokeServer("Buy", "Geppo" | "Buso" | "FlashStep")
-local CheckGamePassRemote  = GetRemote("CheckGamePass", "RemoteFunction")       -- InvokeServer(gamePassId) -> bool
-local CheckDarkBladeRemote = GetRemote("CheckDarkBlade", "RemoteFunction")      -- InvokeServer() -> bool
+local QuestRemote          = GetRemote("QuestRequest", "RemoteFunction")
+local CommF                = GetRemote("CommF_", "RemoteFunction")
+local CommE                = GetRemote("CommE", "RemoteEvent")
+local QuestUpdateRemote    = GetRemote("QuestUpdate", "RemoteEvent")
+local EquipBusoRemote      = GetRemote("EquipBuso", "RemoteEvent")
+local AddStatRemote        = GetRemote("RequestAddStat", "RemoteEvent")
+local AddStatAltRemote     = GetRemote("AddStat", "RemoteEvent")
+local BFRandomRemote       = GetRemote("BFRandom", "RemoteFunction")
+local TestingEventRemote   = GetRemote("TestingEvent", "RemoteFunction")
+local AbilityTeacherRemote = GetRemote("AbilityTeacherRequest", "RemoteFunction")
+local FightStyleRemote     = GetRemote("FightStyleRequest", "RemoteFunction")
+local CheckGamePassRemote  = GetRemote("CheckGamePass", "RemoteFunction")
+local CheckDarkBladeRemote = GetRemote("CheckDarkBlade", "RemoteFunction")
 
 local function GetPlayerLevel()
     local lvObj = LocalPlayer:FindFirstChild("Level")
@@ -270,7 +358,7 @@ end
 -- ==========================================
 -- 4. DANH MỤC SPAWN & QUEST (đọc từ game)
 -- ==========================================
-local SpawnIndex = {} -- [tên quái] = { level = n, boss = bool, parts = {BasePart} }
+local SpawnIndex = {}
 
 local function RebuildSpawnIndex()
     table.clear(SpawnIndex)
@@ -559,6 +647,12 @@ local M1_PROFILES = {
     ["Dark Blade"]    = { remote = "Remote",      combo = 4, after = {0.35, 0.35, 0.35, 0.35},       m1Tag = false }
 }
 
+local QUEST_ITEM_NAMES = {
+    ["Torch"] = true,
+    ["Cup"] = true,
+    ["Relic"] = true
+}
+
 local function IsFruitTool(tool)
     return tool:GetAttribute("FruitName") ~= nil
 end
@@ -567,8 +661,12 @@ local function IsAccessoryTool(tool)
     return tool:FindFirstChild("AccessoryClient") ~= nil
 end
 
+local function IsQuestItemTool(tool)
+    return QUEST_ITEM_NAMES[tool.Name] == true
+end
+
 local function ResolveProfile(tool)
-    if IsFruitTool(tool) then return nil end
+    if IsFruitTool(tool) or IsQuestItemTool(tool) then return nil end
     local profile = M1_PROFILES[tool.Name]
     if not profile then return nil end
     local remote = tool:FindFirstChild(profile.remote)
@@ -577,12 +675,236 @@ local function ResolveProfile(tool)
 end
 
 -- ==========================================
--- 5. KHỞI TẠO CỬA SỔ WINDUI (CÓ ICON KHI THU NHỎ)
+-- 4c. HỆ THỐNG TRÁI ÁC QUỶ (ESP + LỤM HẾT)
+-- ==========================================
+local function GetFruitPart(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj end
+    local handle = obj:FindFirstChild("Handle")
+    if handle and handle:IsA("BasePart") then return handle end
+    if obj:IsA("Model") and obj.PrimaryPart then return obj.PrimaryPart end
+    return obj:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function IsDevilFruit(obj)
+    if not obj or obj.Parent ~= workspace then return false end
+    if Players:GetPlayerFromCharacter(obj) then return false end
+    if obj:FindFirstChildOfClass("Humanoid") then return false end
+
+    if obj:IsA("Tool") or obj:IsA("Model") or obj:IsA("BasePart") then
+        if obj:GetAttribute("FruitName") ~= nil then
+            return true
+        end
+        if string.match(obj.Name, "Fruit$") or string.find(obj.Name, "Fruit", 1, true) then
+            return GetFruitPart(obj) ~= nil
+        end
+    end
+    return false
+end
+
+local function GetWorkspaceFruits()
+    local list = {}
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if IsDevilFruit(obj) then
+            table.insert(list, obj)
+        end
+    end
+    return list
+end
+
+local EspContainer = nil
+local FruitEspMap = {}
+
+local function EnsureEspContainer()
+    if EspContainer and EspContainer.Parent then return EspContainer end
+    local folder = Instance.new("Folder")
+    folder.Name = "CrossGuild_FruitESP"
+    local ok = pcall(function()
+        folder.Parent = game:GetService("CoreGui")
+    end)
+    if not ok or not folder.Parent then
+        folder.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+    EspContainer = folder
+    return folder
+end
+
+local function ClearFruitEsp(fruit)
+    if fruit then
+        local rec = FruitEspMap[fruit]
+        if rec then
+            FruitEspMap[fruit] = nil
+            pcall(function() if rec.bb then rec.bb:Destroy() end end)
+            pcall(function() if rec.hl then rec.hl:Destroy() end end)
+        end
+        return
+    end
+    for obj, rec in pairs(FruitEspMap) do
+        FruitEspMap[obj] = nil
+        pcall(function() if rec.bb then rec.bb:Destroy() end end)
+        pcall(function() if rec.hl then rec.hl:Destroy() end end)
+    end
+    if EspContainer then
+        pcall(function() EspContainer:Destroy() end)
+        EspContainer = nil
+    end
+end
+
+table.insert(CleanupHooks, function()
+    ClearFruitEsp(nil)
+end)
+
+local function UpdateFruitEsp()
+    if not (HubRunning and Cfg.EspFruit) then
+        if next(FruitEspMap) ~= nil or EspContainer ~= nil then
+            ClearFruitEsp(nil)
+        end
+        return
+    end
+
+    local container = EnsureEspContainer()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local aliveFruits = {}
+
+    for _, fruit in ipairs(GetWorkspaceFruits()) do
+        local part = GetFruitPart(fruit)
+        if part and part.Parent then
+            aliveFruits[fruit] = true
+            local rec = FruitEspMap[fruit]
+            if not rec or not rec.bb or not rec.bb.Parent then
+                if rec then ClearFruitEsp(fruit) end
+
+                local bb = Instance.new("BillboardGui")
+                bb.Name = "FruitTag"
+                bb.Adornee = part
+                bb.AlwaysOnTop = true
+                bb.Size = UDim2.fromOffset(230, 44)
+                bb.StudsOffset = Vector3.new(0, 2.5, 0)
+                bb.Parent = container
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.fromScale(1, 1)
+                lbl.BackgroundTransparency = 1
+                lbl.Font = Enum.Font.GothamBold
+                lbl.TextSize = 14
+                lbl.TextColor3 = Color3.fromRGB(255, 220, 60)
+                lbl.Text = fruit.Name
+                lbl.Parent = bb
+
+                local stroke = Instance.new("UIStroke")
+                stroke.Color = Color3.fromRGB(0, 0, 0)
+                stroke.Thickness = 1.6
+                stroke.Parent = lbl
+
+                local hl = Instance.new("Highlight")
+                hl.Name = "FruitHighlight"
+                hl.Adornee = fruit
+                hl.FillColor = Color3.fromRGB(255, 200, 0)
+                hl.OutlineColor = Color3.fromRGB(255, 70, 0)
+                hl.FillTransparency = 0.45
+                hl.OutlineTransparency = 0
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Parent = container
+
+                rec = { bb = bb, lbl = lbl, hl = hl, part = part }
+                FruitEspMap[fruit] = rec
+            end
+
+            local distStr = ""
+            if hrp and rec.part and rec.part.Parent then
+                local dist = math.floor((hrp.Position - rec.part.Position).Magnitude)
+                distStr = string.format(" [%dm]", dist)
+            end
+            rec.lbl.Text = "🍎 " .. fruit.Name .. distStr
+        end
+    end
+
+    for fruit in pairs(FruitEspMap) do
+        if not aliveFruits[fruit] then
+            ClearFruitEsp(fruit)
+        end
+    end
+end
+
+local CollectingFruits = false
+
+local function CollectAllWorkspaceFruits()
+    if CollectingFruits then return end
+    local fruits = GetWorkspaceFruits()
+    if #fruits == 0 then
+        WindUI:Notify({
+            Title = "Lụm Trái Ác Quỷ",
+            Content = "Hiện không có trái ác quỷ nào trong Workspace!",
+            Duration = 3
+        })
+        return
+    end
+
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        WindUI:Notify({
+            Title = "Lụm Trái Ác Quỷ",
+            Content = "Nhân vật chưa sẵn sàng!",
+            Duration = 3
+        })
+        return
+    end
+
+    CollectingFruits = true
+    task.spawn(function()
+        local savedCFrame = hrp.CFrame
+        local pickedList = {}
+
+        for _, fruit in ipairs(fruits) do
+            if not HubRunning then break end
+            if fruit and fruit.Parent == workspace then
+                local part = GetFruitPart(fruit)
+                if part and part.Parent then
+                    table.insert(pickedList, fruit.Name)
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = part.CFrame + Vector3.new(0, 1.5, 0)
+
+                    if firetouchinterest then
+                        pcall(function()
+                            firetouchinterest(hrp, part, 0)
+                            task.wait(0.05)
+                            firetouchinterest(hrp, part, 1)
+                        end)
+                    end
+
+                    local prompt = fruit:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    if prompt and fireproximityprompt then
+                        pcall(fireproximityprompt, prompt)
+                    end
+
+                    task.wait(0.22)
+                end
+            end
+        end
+
+        if hrp and hrp.Parent then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.CFrame = savedCFrame
+        end
+
+        CollectingFruits = false
+        WindUI:Notify({
+            Title = "Lụm Trái Ác Quỷ",
+            Content = string.format("Đã lụm %d trái: %s", #pickedList, table.concat(pickedList, ", ")),
+            Duration = 4
+        })
+    end)
+end
+
+-- ==========================================
+-- 5. KHỞI TẠO CỬA SỔ WINDUI
 -- ==========================================
 Window = WindUI:CreateWindow({
     Title = "Cross Guild Hub",
     Icon = "swords",
-    Author = "v3.1 • Quest/Spawn thật từ dump • Profile đánh theo style",
+    Author = "Farm • Styles • Fruit ESP • Auto Saber",
     Folder = "CrossGuildWindUI",
     Size = UDim2.fromOffset(580, 450),
     Transparent = true,
@@ -601,12 +923,13 @@ Window = WindUI:CreateWindow({
 
 local FarmTab  = Window:Tab({ Title = "Auto Farm", Icon = "sword" })
 local BossTab  = Window:Tab({ Title = "Auto Boss", Icon = "skull" })
+local SaberTab = Window:Tab({ Title = "Auto Saber", Icon = "sparkles" })
 local StatsTab = Window:Tab({ Title = "Stats & Rương", Icon = "bar-chart-2" })
 local TpTab    = Window:Tab({ Title = "Dịch Chuyển", Icon = "map-pin" })
 local ShopTab  = Window:Tab({ Title = "Shop & Gamepass", Icon = "shopping-bag" })
 
 -- ==========================================
--- TAB 1: AUTO FARM & BRING MOB
+-- TAB 1: AUTO FARM & BRING MOB (BẢN GỐC)
 -- ==========================================
 local FarmStatusParagraph = FarmTab:Paragraph({
     Title = "Trạng Thái Hiện Tại",
@@ -645,7 +968,8 @@ RegisterThread(function()
             DataParagraph:SetDesc(
                 "Quest: " .. QuestCatalog.source .. " (" .. QuestCatalog.total .. " mục)" ..
                 "\nĐiểm spawn quái: " .. SpawnCount .. " part / " .. (function() local n = 0 for _ in pairs(SpawnIndex) do n = n + 1 end return n end)() .. " loại" ..
-                (#MissingRemotes > 0 and ("\nThiếu remote: " .. table.concat(MissingRemotes, ", ")) or "\nRemote: đủ")
+                (#MissingRemotes > 0 and ("\nThiếu remote: " .. table.concat(MissingRemotes, ", ")) or "\nRemote: đủ") ..
+                "\nAuto Save Config: " .. (CanSaveConfig and (ConfigLoadedFromDisk and "Đang bật (đã tải config cũ)" or "Đang bật") or "Executor không hỗ trợ writefile")
             )
         end)
         task.wait(5)
@@ -655,10 +979,11 @@ end)
 FarmTab:Toggle({
     Title = "Bật Auto Farm Quái",
     Desc = "Gom quái cùng loại vào 1 điểm và đánh liên tục",
-    Value = false,
+    Value = Cfg.AutoFarm,
     Callback = function(Value)
         Cfg.AutoFarm = Value
-        if not Value and not Cfg.AutoBoss and not Cfg.AutoAllBosses then
+        SaveConfig()
+        if not Value and not Cfg.AutoBoss and not Cfg.AutoAllBosses and not Cfg.AutoSaber then
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and hrp:FindFirstChild("FarmStabilizer") then hrp.FarmStabilizer:Destroy() end
@@ -667,85 +992,120 @@ FarmTab:Toggle({
 })
 
 FarmTab:Toggle({
-    Title = "Bring Mob (Gom Quái + Tự Nhận Quyền Vật Lý)",
-    Desc = "Kéo toàn bộ quái cùng loại lại một chỗ để đánh lan cùng lúc",
-    Value = true,
-    Callback = function(Value) Cfg.BringMob = Value end
+    Title = "Bring Mob (Gom Quái Về 1 Chỗ)",
+    Desc = "Gom quái cùng loại lại 1 điểm để đánh lan cùng lúc",
+    Value = Cfg.BringMob,
+    Callback = function(Value)
+        Cfg.BringMob = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Slider({
     Title = "Bán Kính Gom Quái (Studs)",
     Step = 10,
-    Value = { Min = 60, Max = 250, Default = 160 },
-    Callback = function(Value) Cfg.BringRadius = Value end
+    Value = { Min = 60, Max = 400, Default = Cfg.BringRadius },
+    Callback = function(Value)
+        Cfg.BringRadius = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Đánh Nhanh Liên Tục (Fast Attack)",
-    Value = true,
-    Callback = function(Value) Cfg.FastAttack = Value end
+    Value = Cfg.FastAttack,
+    Callback = function(Value)
+        Cfg.FastAttack = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Dropdown({
     Title = "Kiểu Gửi Đòn",
-    Desc = "Auto: dùng remote theo style, nếu quái không mất máu thì tự đổi sang Activate rồi Click. Remote/Activate/Click: ép 1 kiểu",
+    Desc = "Auto: dùng remote theo style, nếu quái không mất máu thì tự đổi sang Activate rồi Click.",
     Values = {"Auto", "Remote", "Activate", "Click"},
-    Value = "Auto",
-    Callback = function(Option) Cfg.AttackMethod = Option end
+    Value = Cfg.AttackMethod,
+    Callback = function(Option)
+        Cfg.AttackMethod = Option
+        SaveConfig()
+    end
 })
 
 FarmTab:Slider({
     Title = "Hệ Số Nhịp Đánh Kiểu Remote (1.0 = nhịp gốc của client)",
-    Desc = "Nhỏ hơn 1.0 là đánh nhanh hơn client gốc. Xem 'Quái mất máu/s' bên dưới để chỉnh",
+    Desc = "Nhỏ hơn 1.0 là đánh nhanh hơn client gốc.",
     Step = 0.05,
-    Value = { Min = 0.4, Max = 1.5, Default = 1.0 },
-    Callback = function(Value) Cfg.AttackScale = tonumber(Value) or 1.0 end
+    Value = { Min = 0.4, Max = 1.5, Default = Cfg.AttackScale },
+    Callback = function(Value)
+        Cfg.AttackScale = tonumber(Value) or 1.0
+        SaveConfig()
+    end
 })
 
 FarmTab:Slider({
     Title = "Nhịp Khi Dùng Activate / Click (giây giữa 2 lần bấm)",
-    Desc = "Script đánh của style tự chặn nếu bấm quá nhanh, nên không cần chỉnh thấp quá",
     Step = 0.01,
-    Value = { Min = 0.08, Max = 0.6, Default = 0.18 },
-    Callback = function(Value) Cfg.AttackDelay = Value end
+    Value = { Min = 0.08, Max = 0.6, Default = Cfg.AttackDelay },
+    Callback = function(Value)
+        Cfg.AttackDelay = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Slider({
     Title = "Độ Cao Đứng Trên Đầu Quái (Chuẩn 9.5)",
     Step = 0.5,
-    Value = { Min = 6, Max = 13, Default = 9.5 },
-    Callback = function(Value) Cfg.MobHeight = Value end
+    Value = { Min = 6, Max = 13, Default = Cfg.MobHeight },
+    Callback = function(Value)
+        Cfg.MobHeight = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Auto Bay Cao Hồi Máu Khi HP < 35%",
-    Value = true,
-    Callback = function(Value) Cfg.SafeDodge = Value end
+    Value = Cfg.SafeDodge,
+    Callback = function(Value)
+        Cfg.SafeDodge = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Auto Nhận Nhiệm Vụ Từ Xa",
-    Value = true,
-    Callback = function(Value) Cfg.AutoQuest = Value end
+    Value = Cfg.AutoQuest,
+    Callback = function(Value)
+        Cfg.AutoQuest = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Tự Huỷ Quest Khác Khi Cần Đổi Quest",
-    Value = true,
-    Callback = function(Value) Cfg.AutoAbandon = Value end
+    Value = Cfg.AutoAbandon,
+    Callback = function(Value)
+        Cfg.AutoAbandon = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Bay Tới Điểm Spawn Chờ Quái Hồi Sinh",
-    Value = true,
-    Callback = function(Value) Cfg.UseSpawnFallback = Value end
+    Value = Cfg.UseSpawnFallback,
+    Callback = function(Value)
+        Cfg.UseSpawnFallback = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Dropdown({
     Title = "Kiểu Di Chuyển",
     Values = {"TP Thẳng", "Tween"},
-    Value = "TP Thẳng",
-    Callback = function(Option) Cfg.MoveMode = Option end
+    Value = Cfg.MoveMode,
+    Callback = function(Option)
+        Cfg.MoveMode = Option
+        SaveConfig()
+    end
 })
 
 local function GetWeaponList()
@@ -754,17 +1114,20 @@ local function GetWeaponList()
     local char = LocalPlayer.Character
     if backpack then
         for _, v in ipairs(backpack:GetChildren()) do
-            if v:IsA("Tool") and not IsAccessoryTool(v) and not table.find(list, v.Name) then
+            if v:IsA("Tool") and not IsAccessoryTool(v) and not IsQuestItemTool(v) and not table.find(list, v.Name) then
                 table.insert(list, v.Name)
             end
         end
     end
     if char then
         for _, v in ipairs(char:GetChildren()) do
-            if v:IsA("Tool") and not IsAccessoryTool(v) and not table.find(list, v.Name) then
+            if v:IsA("Tool") and not IsAccessoryTool(v) and not IsQuestItemTool(v) and not table.find(list, v.Name) then
                 table.insert(list, v.Name)
             end
         end
+    end
+    if Cfg.SelectedWeapon ~= "Auto" and not table.find(list, Cfg.SelectedWeapon) then
+        table.insert(list, Cfg.SelectedWeapon)
     end
     return list
 end
@@ -772,13 +1135,18 @@ end
 local WeaponDropdown = FarmTab:Dropdown({
     Title = "Chọn Vũ Khí (Auto = võ/kiếm, bỏ qua Trái Ác Quỷ và phụ kiện)",
     Values = GetWeaponList(),
-    Value = "Auto",
-    Callback = function(Option) Cfg.SelectedWeapon = Option end
+    Value = Cfg.SelectedWeapon,
+    Callback = function(Option)
+        Cfg.SelectedWeapon = Option
+        SaveConfig()
+    end
 })
 
 FarmTab:Button({
     Title = "Làm Mới Danh Sách Vũ Khí",
-    Callback = function() WeaponDropdown:Refresh(GetWeaponList(), "Auto") end
+    Callback = function()
+        WeaponDropdown:Refresh(GetWeaponList(), Cfg.SelectedWeapon)
+    end
 })
 
 FarmTab:Button({
@@ -798,27 +1166,39 @@ FarmTab:Button({
 FarmTab:Slider({
     Title = "Tốc Độ Tween (Khi chọn Tween)",
     Step = 50,
-    Value = { Min = 200, Max = 1500, Default = 650 },
-    Callback = function(Value) Cfg.TweenSpeed = Value end
+    Value = { Min = 200, Max = 1500, Default = Cfg.TweenSpeed },
+    Callback = function(Value)
+        Cfg.TweenSpeed = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Auto Bật Haki Buso",
-    Value = true,
-    Callback = function(Value) Cfg.AutoBuso = Value end
+    Value = Cfg.AutoBuso,
+    Callback = function(Value)
+        Cfg.AutoBuso = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Vô Hạn Năng Lượng (Inf Energy, phía client)",
-    Value = true,
-    Callback = function(Value) Cfg.InfEnergy = Value end
+    Value = Cfg.InfEnergy,
+    Callback = function(Value)
+        Cfg.InfEnergy = Value
+        SaveConfig()
+    end
 })
 
 FarmTab:Toggle({
     Title = "Geppo Vô Hạn (No CD / Nhảy Không Trung Liên Tục)",
     Desc = "Nhảy trên không không giới hạn số lần & không cooldown (kết hợp CommE)",
-    Value = false,
-    Callback = function(Value) Cfg.InfGeppo = Value end
+    Value = Cfg.InfGeppo,
+    Callback = function(Value)
+        Cfg.InfGeppo = Value
+        SaveConfig()
+    end
 })
 
 -- ==========================================
@@ -829,11 +1209,19 @@ local BossStatusParagraph = BossTab:Paragraph({
     Desc = "Đang quét Boss..."
 })
 
+local BossValues = GetBossList()
+if not table.find(BossValues, Cfg.SelectedBoss) then
+    table.insert(BossValues, Cfg.SelectedBoss)
+end
+
 local BossDropdown = BossTab:Dropdown({
     Title = "Chọn Boss Mục Tiêu",
-    Values = GetBossList(),
-    Value = "The Gorilla King",
-    Callback = function(Option) Cfg.SelectedBoss = Option end
+    Values = BossValues,
+    Value = Cfg.SelectedBoss,
+    Callback = function(Option)
+        Cfg.SelectedBoss = Option
+        SaveConfig()
+    end
 })
 
 BossTab:Button({
@@ -843,27 +1231,39 @@ BossTab:Button({
 
 BossTab:Toggle({
     Title = "Auto Farm Boss Đã Chọn",
-    Value = false,
-    Callback = function(Value) Cfg.AutoBoss = Value end
+    Value = Cfg.AutoBoss,
+    Callback = function(Value)
+        Cfg.AutoBoss = Value
+        SaveConfig()
+    end
 })
 
 BossTab:Toggle({
     Title = "Auto Săn Tất Cả Boss Đang Spawn",
-    Value = false,
-    Callback = function(Value) Cfg.AutoAllBosses = Value end
+    Value = Cfg.AutoAllBosses,
+    Callback = function(Value)
+        Cfg.AutoAllBosses = Value
+        SaveConfig()
+    end
 })
 
 BossTab:Toggle({
     Title = "Tự Nhận Quest Boss (Nếu Đủ Level)",
-    Value = true,
-    Callback = function(Value) Cfg.BossQuest = Value end
+    Value = Cfg.BossQuest,
+    Callback = function(Value)
+        Cfg.BossQuest = Value
+        SaveConfig()
+    end
 })
 
 BossTab:Slider({
     Title = "Độ Cao Đứng Trên Đầu Boss (Chuẩn 11.5)",
     Step = 0.5,
-    Value = { Min = 7, Max = 14, Default = 11.5 },
-    Callback = function(Value) Cfg.BossHeight = Value end
+    Value = { Min = 7, Max = 14, Default = Cfg.BossHeight },
+    Callback = function(Value)
+        Cfg.BossHeight = Value
+        SaveConfig()
+    end
 })
 
 RegisterThread(function()
@@ -885,26 +1285,81 @@ RegisterThread(function()
 end)
 
 -- ==========================================
--- TAB 3: STATS & RƯƠNG
+-- TAB 3: AUTO SABER (FULL PUZZLE + BOSS)
+-- ==========================================
+local SaberStatusText = "Chưa chạy"
+local AutoSaberCombat = false
+local AutoSaberThread = nil
+
+local SaberStatusParagraph = SaberTab:Paragraph({
+    Title = "Trạng Thái Auto Saber",
+    Desc = SaberStatusText
+})
+
+RegisterThread(function()
+    while HubRunning and task.wait(0.4) do
+        pcall(function()
+            SaberStatusParagraph:SetDesc(SaberStatusText)
+        end)
+    end
+end)
+
+local SaberToggle = nil
+
+local function StopAutoSaber(reasonText)
+    Cfg.AutoSaber = false
+    AutoSaberCombat = false
+    if AutoSaberThread then
+        pcall(task.cancel, AutoSaberThread)
+        AutoSaberThread = nil
+    end
+    if reasonText then
+        SaberStatusText = reasonText
+    end
+    if SaberToggle then
+        pcall(function() SaberToggle:Set(false) end)
+    end
+end
+
+SaberToggle = SaberTab:Toggle({
+    Title = "Bật Auto Saber (Full Puzzle -> Kill Saber Expert)",
+    Desc = "Tự giải đố Jungle -> Desert -> Ice -> Rich Man -> Mob Leader -> Saber Expert",
+    Value = false,
+    Callback = function(Value)
+        Cfg.AutoSaber = Value
+        if Value then
+            StartAutoSaber()
+        else
+            StopAutoSaber("Đã dừng Auto Saber")
+        end
+    end
+})
+
+-- ==========================================
+-- TAB 4: STATS & RƯƠNG
 -- ==========================================
 StatsTab:Section({ Title = "Auto Cộng Điểm Luân Phiên" })
 
 StatsTab:Dropdown({
     Title = "Chọn Nhiều Chỉ Số (Luân Phiên)",
     Values = GAME.StatNames,
-    Value = {"Melee", "Defense"},
+    Value = Cfg.StatChoices,
     Multi = true,
     AllowNone = true,
     Callback = function(Options)
         Cfg.StatChoices = (Options and #Options > 0) and Options or {}
+        SaveConfig()
     end
 })
 
 StatsTab:Slider({
     Title = "Số Điểm Mỗi Lần Cộng",
     Step = 1,
-    Value = { Min = 1, Max = 50, Default = 1 },
-    Callback = function(Value) Cfg.StatAmount = Value end
+    Value = { Min = 1, Max = 50, Default = Cfg.StatAmount },
+    Callback = function(Value)
+        Cfg.StatAmount = Value
+        SaveConfig()
+    end
 })
 
 local StatStatusParagraph = StatsTab:Paragraph({
@@ -914,8 +1369,11 @@ local StatStatusParagraph = StatsTab:Paragraph({
 
 StatsTab:Toggle({
     Title = "Bật Auto Cộng Điểm Luân Phiên",
-    Value = false,
-    Callback = function(Value) Cfg.AutoStats = Value end
+    Value = Cfg.AutoStats,
+    Callback = function(Value)
+        Cfg.AutoStats = Value
+        SaveConfig()
+    end
 })
 
 StatsTab:Section({ Title = "Auto Nhặt Rương" })
@@ -923,19 +1381,27 @@ StatsTab:Section({ Title = "Auto Nhặt Rương" })
 StatsTab:Dropdown({
     Title = "Kiểu Nhặt Rương",
     Values = {"Không TP (Cách cũ)", "TP Thẳng"},
-    Value = "Không TP (Cách cũ)",
-    Callback = function(Option) Cfg.ChestMode = Option end
+    Value = Cfg.ChestMode,
+    Callback = function(Option)
+        Cfg.ChestMode = Option
+        SaveConfig()
+    end
 })
 
 StatsTab:Toggle({
     Title = "Bật Auto Nhặt Rương",
-    Value = false,
-    Callback = function(Value) Cfg.AutoChest = Value end
+    Value = Cfg.AutoChest,
+    Callback = function(Value)
+        Cfg.AutoChest = Value
+        SaveConfig()
+    end
 })
 
 -- ==========================================
--- TAB 4: DỊCH CHUYỂN
+-- TAB 5: DỊCH CHUYỂN & TRÁI ÁC QUỶ (TP PLAYER + ESP FRUIT)
 -- ==========================================
+TpTab:Section({ Title = "Dịch Chuyển Đảo & Bãi Quái" })
+
 local SelectedIsland = "Jungle"
 
 TpTab:Dropdown({
@@ -985,9 +1451,155 @@ TpTab:Button({
     end
 })
 
+TpTab:Section({ Title = "Dịch Chuyển Tới Người Chơi (TP To Player)" })
+
+local SelectedPlayerName = nil
+
+local function GetPlayerList()
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            table.insert(list, plr.Name)
+        end
+    end
+    table.sort(list)
+    if #list == 0 then
+        list = {"Không có người chơi khác"}
+    end
+    return list
+end
+
+local InitialPlayers = GetPlayerList()
+SelectedPlayerName = InitialPlayers[1]
+
+local PlayerDropdown = TpTab:Dropdown({
+    Title = "Chọn Người Chơi",
+    Values = InitialPlayers,
+    Value = SelectedPlayerName,
+    Callback = function(Option)
+        SelectedPlayerName = Option
+    end
+})
+
+local function RefreshPlayerDropdown()
+    local list = GetPlayerList()
+    if not SelectedPlayerName or not table.find(list, SelectedPlayerName) then
+        SelectedPlayerName = list[1]
+    end
+    pcall(function()
+        PlayerDropdown:Refresh(list, SelectedPlayerName)
+    end)
+end
+
+RegisterConnection(Players.PlayerAdded:Connect(function()
+    if HubRunning then RefreshPlayerDropdown() end
+end))
+
+RegisterConnection(Players.PlayerRemoving:Connect(function()
+    if HubRunning then
+        task.defer(RefreshPlayerDropdown)
+    end
+end))
+
+TpTab:Button({
+    Title = "Làm Mới Danh Sách Người Chơi",
+    Callback = RefreshPlayerDropdown
+})
+
+TpTab:Button({
+    Title = "TP Tới Người Chơi Đã Chọn",
+    Callback = function()
+        if not SelectedPlayerName or SelectedPlayerName == "Không có người chơi khác" then
+            WindUI:Notify({ Title = "TP To Player", Content = "Chưa có người chơi mục tiêu!", Duration = 3 })
+            return
+        end
+        local targetPlr = Players:FindFirstChild(SelectedPlayerName)
+        local targetChar = targetPlr and targetPlr.Character
+        local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+        local myChar = LocalPlayer.Character
+        local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+
+        if myHrp and targetHrp then
+            myHrp.AssemblyLinearVelocity = Vector3.zero
+            myHrp.CFrame = targetHrp.CFrame + Vector3.new(0, 5, 0)
+            WindUI:Notify({ Title = "TP To Player", Content = "Đã dịch chuyển tới " .. targetPlr.Name, Duration = 2 })
+        else
+            WindUI:Notify({ Title = "TP To Player", Content = "Không tìm thấy nhân vật của " .. tostring(SelectedPlayerName), Duration = 3 })
+        end
+    end
+})
+
+TpTab:Section({ Title = "Trái Ác Quỷ Trong Workspace (ESP & Lụm Nhanh)" })
+
+TpTab:Toggle({
+    Title = "ESP Devil Fruit (Định Vị Trái Ác Quỷ)",
+    Desc = "Hiển thị tên trái + khoảng cách (m) xuyên tường cho mọi trái trong Workspace",
+    Value = Cfg.EspFruit,
+    Callback = function(Value)
+        Cfg.EspFruit = Value
+        SaveConfig()
+        if not Value then
+            ClearFruitEsp(nil)
+        end
+    end
+})
+
+TpTab:Button({
+    Title = "Lụm Hết Trái Ác Quỷ Trong Workspace",
+    Desc = "Tự động bay qua nhặt toàn bộ trái ác quỷ đang rơi rồi quay về chỗ cũ",
+    Callback = CollectAllWorkspaceFruits
+})
+
 -- ==========================================
--- TAB 5: SHOP, GAMEPASS & DEV TOOLS
+-- TAB 6: SHOP, GAMEPASS & DEV TOOLS
 -- ==========================================
+ShopTab:Section({ Title = "Mua Võ Thuật Từ Xa (Fighting Styles)" })
+
+local function BuyFightStyle(displayName, primaryArg, fallbackArg)
+    if not FightStyleRemote then
+        WindUI:Notify({ Title = "Mua Võ Thuật", Content = "Không tìm thấy remote FightStyleRequest", Duration = 3 })
+        return
+    end
+    task.spawn(function()
+        local ok, res = pcall(function()
+            return FightStyleRemote:InvokeServer("Buy", primaryArg)
+        end)
+
+        if ok and fallbackArg then
+            local low = string.lower(tostring(res or ""))
+            if res == nil or res == false or string.find(low, "invalid", 1, true) or string.find(low, "not found", 1, true) or string.find(low, "exist", 1, true) then
+                local ok2, res2 = pcall(function()
+                    return FightStyleRemote:InvokeServer("Buy", fallbackArg)
+                end)
+                if ok2 and res2 ~= nil then
+                    res = res2
+                end
+            end
+        end
+
+        WindUI:Notify({
+            Title = "Mua Võ Thuật",
+            Content = displayName .. ": " .. (ok and tostring(res or "Đã gửi") or "lỗi gọi remote"),
+            Duration = 3
+        })
+    end)
+end
+
+ShopTab:Button({
+    Title = "Mua Dark Step ($150,000 - Pirate Village)",
+    Callback = function() BuyFightStyle("Dark Step", "Dark Step", "Black Leg") end
+})
+
+ShopTab:Button({
+    Title = "Mua Electric ($500,000 - Skylands)",
+    Callback = function() BuyFightStyle("Electric", "Electric") end
+})
+
+ShopTab:Button({
+    Title = "Mua Water Kung Fu ($750,000 - Underwater City)",
+    Callback = function() BuyFightStyle("Water Kung Fu", "Water Kung Fu", "Fishman Karate") end
+})
+
 ShopTab:Section({ Title = "Gamepass & Developer Products (Mở Nhanh Từ Xa)" })
 
 local SelectedGamepass = "2x Money"
@@ -1076,8 +1688,11 @@ ShopTab:Button({
 
 ShopTab:Toggle({
     Title = "Auto Mua Random Fruit (Money)",
-    Value = false,
-    Callback = function(Value) Cfg.AutoRandomFruit = Value end
+    Value = Cfg.AutoRandomFruit,
+    Callback = function(Value)
+        Cfg.AutoRandomFruit = Value
+        SaveConfig()
+    end
 })
 
 ShopTab:Section({ Title = "Shop Kẹo (Candy Event)" })
@@ -1107,8 +1722,11 @@ ShopTab:Button({
 
 ShopTab:Toggle({
     Title = "Auto Random Fruit (100 Kẹo)",
-    Value = false,
-    Callback = function(Value) Cfg.AutoCandyRandomFruit = Value end
+    Value = Cfg.AutoCandyRandomFruit,
+    Callback = function(Value)
+        Cfg.AutoCandyRandomFruit = Value
+        SaveConfig()
+    end
 })
 
 ShopTab:Button({
@@ -1126,7 +1744,7 @@ ShopTab:Button({
     Callback = function() BuyCandyShop("Reroll Race", "Candy", "Buy", 1, 3) end
 })
 
-ShopTab:Section({ Title = "Hiển Thị & Dev Tools" })
+ShopTab:Section({ Title = "Hiển Thị, Config & Dev Tools" })
 
 local OriginalFogEnd = Lighting.FogEnd
 local OriginalFogStart = Lighting.FogStart
@@ -1153,11 +1771,16 @@ local function ApplyFog(remove)
     end
 end
 
+if Cfg.RemoveFog then
+    ApplyFog(true)
+end
+
 ShopTab:Toggle({
     Title = "Remove Fog (Xóa Sương Mù)",
-    Value = false,
+    Value = Cfg.RemoveFog,
     Callback = function(Value)
         Cfg.RemoveFog = Value
+        SaveConfig()
         ApplyFog(Value)
     end
 })
@@ -1168,6 +1791,22 @@ table.insert(CleanupHooks, function()
         ApplyFog(false)
     end
 end)
+
+ShopTab:Button({
+    Title = "Reset Config Đã Lưu Về Mặc Định",
+    Callback = function()
+        local fresh = CloneDefaultConfig()
+        for k, v in pairs(fresh) do
+            Cfg[k] = v
+        end
+        WriteConfigNow()
+        WindUI:Notify({
+            Title = "Config Đã Reset",
+            Content = "Đã đặt lại cấu hình mặc định. Chạy lại script để cập nhật toàn bộ nút bấm.",
+            Duration = 4
+        })
+    end
+})
 
 ShopTab:Button({
     Title = "Chạy RemoteSpy v3",
@@ -1197,6 +1836,12 @@ ShopTab:Button({
 -- ==========================================
 -- 6. CÁC LUỒNG CHẠY NỀN
 -- ==========================================
+RegisterThread(function()
+    while HubRunning and task.wait(0.25) do
+        SafeRun("esp_fruit", UpdateFruitEsp)
+    end
+end)
+
 RegisterConnection(Lighting:GetPropertyChangedSignal("FogEnd"):Connect(function()
     if HubRunning and Cfg.RemoveFog and Lighting.FogEnd < 1e8 then
         Lighting.FogEnd = 1e9
@@ -1204,7 +1849,6 @@ RegisterConnection(Lighting:GetPropertyChangedSignal("FogEnd"):Connect(function(
     end
 end))
 
--- Auto Random Fruit bằng Money
 RegisterThread(function()
     while HubRunning and task.wait(1.5) do
         if Cfg.AutoRandomFruit and BFRandomRemote then
@@ -1213,7 +1857,6 @@ RegisterThread(function()
     end
 end)
 
--- Auto Random Fruit bằng Kẹo (100 Kẹo)
 RegisterThread(function()
     while HubRunning and task.wait(1.5) do
         if Cfg.AutoCandyRandomFruit and TestingEventRemote then
@@ -1222,7 +1865,6 @@ RegisterThread(function()
     end
 end)
 
--- Geppo No CD (nhảy không trung vô hạn + gửi CommE("Dodge", "Geppo", 50))
 local LastGeppoTick = 0
 RegisterConnection(UserInputService.JumpRequest:Connect(function()
     if not (HubRunning and Cfg.InfGeppo) then return end
@@ -1245,7 +1887,6 @@ RegisterConnection(UserInputService.JumpRequest:Connect(function()
     end
 end))
 
--- Auto Stats luân phiên
 local StatCandidates = {}
 if AddStatRemote then
     table.insert(StatCandidates, { remote = AddStatRemote, label = "RequestAddStat(stat, n)", withAmount = true })
@@ -1318,7 +1959,6 @@ RegisterThread(function()
     end
 end)
 
--- Inf Energy
 RegisterThread(function()
     local Energy = LocalPlayer:WaitForChild("Energy", 10)
     local MaxEnergy = LocalPlayer:WaitForChild("MaxEnergy", 10)
@@ -1338,7 +1978,6 @@ RegisterThread(function()
     end
 end)
 
--- Auto Buso Haki
 local LastBusoFire = 0
 local function EnsureBusoActive()
     if not (Cfg.AutoBuso and EquipBusoRemote) then return end
@@ -1380,7 +2019,7 @@ local function MoveToTarget(hrp, targetCFrame, dt)
 end
 
 -- ==========================================
--- 7. BRING MOB + FAST ATTACK
+-- 7. BRING MOB (BẢN GỐC) + FAST ATTACK
 -- ==========================================
 local CurrentTarget = nil
 local IsTargetingBoss = false
@@ -1422,7 +2061,9 @@ local function EquipWeapon()
     local targetName = Cfg.SelectedWeapon
     local equipped = char:FindFirstChildOfClass("Tool")
     if equipped then
-        if targetName == "Auto" and not IsFruitTool(equipped) and not IsAccessoryTool(equipped) then return equipped end
+        if targetName == "Auto" and not IsFruitTool(equipped) and not IsAccessoryTool(equipped) and not IsQuestItemTool(equipped) then
+            return equipped
+        end
         if targetName ~= "Auto" and equipped.Name == targetName then return equipped end
     end
 
@@ -1434,7 +2075,7 @@ local function EquipWeapon()
         if tool:IsA("Tool") then
             if targetName ~= "Auto" then
                 if tool.Name == targetName then pick = tool break end
-            elseif not IsFruitTool(tool) and not IsAccessoryTool(tool) then
+            elseif not IsFruitTool(tool) and not IsAccessoryTool(tool) and not IsQuestItemTool(tool) then
                 if ResolveProfile(tool) then
                     profiled = profiled or tool
                 else
@@ -1493,7 +2134,9 @@ local function Release(mob)
     pcall(function()
         rec.hum.WalkSpeed = rec.walkSpeed
         rec.hum.JumpPower = rec.jumpPower
-        for _, part in ipairs(rec.parts) do part.CanCollide = true end
+        for _, part in ipairs(rec.parts) do
+            if part.Parent then part.CanCollide = true end
+        end
     end)
 end
 
@@ -1508,7 +2151,7 @@ local function ReleaseAll()
     Bring.total, Bring.held = 0, 0
 end
 
-local function Pin(mob, hum, root)
+local function Pin(mob, hum, root, anchorPos)
     local rec = Bring.pinned[mob]
     if not rec then
         rec = { hum = hum, walkSpeed = hum.WalkSpeed, jumpPower = hum.JumpPower, parts = {} }
@@ -1519,11 +2162,15 @@ local function Pin(mob, hum, root)
         end
         Bring.pinned[mob] = rec
     end
+
     hum.WalkSpeed = 0
     hum.JumpPower = 0
+    for _, part in ipairs(rec.parts) do
+        part.CanCollide = false
+    end
     root.AssemblyLinearVelocity = Vector3.zero
     root.AssemblyAngularVelocity = Vector3.zero
-    root.CFrame = CFrame.new(Bring.anchor)
+    root.CFrame = CFrame.new(anchorPos)
 end
 
 local function PickAnchor(mobs, radius)
@@ -1544,7 +2191,7 @@ local function UpdateBring()
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local folder = workspace:FindFirstChild("Enemies")
 
-    if not (HubRunning and Cfg.AutoFarm and Cfg.BringMob and not IsTargetingBoss
+    if not (HubRunning and Cfg.AutoFarm and Cfg.BringMob and not IsTargetingBoss and not Cfg.AutoSaber
         and hrp and hum and hum.Health > 0 and folder) then
         if Bring.anchor or next(Bring.pinned) then ReleaseAll() end
         return
@@ -1553,7 +2200,9 @@ local function UpdateBring()
     pcall(function()
         if sethiddenproperty then
             sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+            sethiddenproperty(LocalPlayer, "MaximumSimulationRadius", math.huge)
         end
+        LocalPlayer.SimulationRadius = math.huge
     end)
 
     local questInfo = GetCurrentQuestInfo()
@@ -1597,492 +2246,9 @@ local function UpdateBring()
             end
         end
     end
-    if not anchorInUse then Bring.anchor = PickAnchor(mobs, radius) end
-
-    local now = tick()
-    local total, held = 0, 0
-    local candidate, candidateDist = nil, math.huge
-
-    for _, m in ipairs(mobs) do
-        if Bring.anchor and (m.root.Position - Bring.anchor).Magnitude <= radius then
-            total = total + 1
-            local owned = OwnsPart(m.root)
-            Bring.ownershipKnown = owned ~= nil
-
-            if owned ~= false then
-                Bring.lostAt[m.mob], Bring.fails[m.mob] = nil, nil
-                Pin(m.mob, m.hum, m.root)
-                held = held + 1
-            else
-                if Bring.pinned[m.mob] then
-                    Bring.lostAt[m.mob] = Bring.lostAt[m.mob] or now
-                    if now - Bring.lostAt[m.mob] > 0.3 then Release(m.mob) end
-                end
-                local dist = (hrp.Position - m.root.Position).Magnitude
-                if now >= (Bring.retryAt[m.mob] or 0) and dist < candidateDist then
-                    candidate, candidateDist = m, dist
-                end
-            end
-        else
-            Release(m.mob)
-        end
-    end
-    Bring.total, Bring.held = total, held
-
-    local claim = Bring.claim
-    if claim then
-        local _, root = GetAlive(claim.mob)
-        if not root or OwnsPart(root) ~= false then
-            Bring.claim = nil
-        elseif (claim.arrivedAt and now - claim.arrivedAt > Cfg.ClaimTimeout)
-            or (not claim.arrivedAt and now - claim.startedAt > 6) then
-            local fails = (Bring.fails[claim.mob] or 0) + 1
-            Bring.fails[claim.mob] = fails
-            Bring.retryAt[claim.mob] = now + Cfg.ClaimRetry * fails
-            Bring.claim = nil
-        end
-    end
-
-    local chestTp = Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng"
-    if IsDodgingLowHP or chestTp then
-        Bring.claim = nil
-    elseif not Bring.claim and candidate and now >= (Bring.retryAt[candidate.mob] or 0) then
-        Bring.claim = { mob = candidate.mob, root = candidate.root, startedAt = now }
-    end
-end
-
-RegisterConnection({ Disconnect = ReleaseAll })
-
-RegisterConnection(RunService.Heartbeat:Connect(function()
-    SafeRun("bring", UpdateBring)
-end))
-
-local CharParts, CharPartsFor, CharPartsAt = {}, nil, 0
-
-local function RefreshCharParts(char)
-    table.clear(CharParts)
-    for _, part in ipairs(char:GetDescendants()) do
-        if part:IsA("BasePart") then table.insert(CharParts, part) end
-    end
-    CharPartsFor, CharPartsAt = char, tick()
-end
-
-RegisterConnection(RunService.Stepped:Connect(function()
-    for _, rec in pairs(Bring.pinned) do
-        for _, part in ipairs(rec.parts) do part.CanCollide = false end
-    end
-
-    local combatActive = HubRunning and (Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses)
-    if combatActive and not (Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng") then
-        local char = LocalPlayer.Character
-        if char then
-            if CharPartsFor ~= char or tick() - CharPartsAt > 2 then RefreshCharParts(char) end
-            for _, part in ipairs(CharParts) do part.CanCollide = false end
-        end
-    end
-end))
-
--- ==========================================
--- FAST ATTACK
--- ==========================================
-local function WantedName()
-    if IsTargetingBoss then return CurrentTarget and CurrentTarget.Name end
-    if Cfg.AutoFarm then
-        local q = GetCurrentQuestInfo()
-        return q and q.Enemy
-    end
-    return nil
-end
-
-local function ScanReach(origin, name)
-    local folder = workspace:FindFirstChild("Enemies")
-    if not folder then return false, false end
-
-    local inReach, damaged = false, false
-    for _, mob in ipairs(folder:GetChildren()) do
-        local hum = mob:FindFirstChildOfClass("Humanoid")
-        local root = mob:FindFirstChild("HumanoidRootPart")
-        if hum and root and (root.Position - origin).Magnitude <= Cfg.AttackReach then
-            local before = Attack.health[hum]
-            if before and hum.Health < before then damaged = true end
-            Attack.health[hum] = hum.Health
-            if mob.Name == name and hum.Health > 0 then inReach = true end
-        end
-    end
-    return inReach, damaged
-end
-
-local VirtualInputManager = nil
-pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
-
-local function ClickScreen()
-    local cam = workspace.CurrentCamera
-    if not cam then return false end
-    local size = cam.ViewportSize
-    local x, y = size.X * 0.5, size.Y * 0.62
-
-    if VirtualInputManager then
-        local ok = pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
-        end)
-        if ok then return true end
-    end
-    if mouse1click then
-        local ok = pcall(mouse1click)
-        return ok
-    end
-    return false
-end
-
-local LADDER_WITH_PROFILE = { "remote", "activate", "click" }
-local LADDER_NO_PROFILE = { "activate", "click" }
-
-local function PickMethod(tool, profile)
-    local mode = Cfg.AttackMethod
-    if mode == "Remote" then return (profile and "remote" or "activate"), nil end
-    if mode == "Activate" then return "activate", nil end
-    if mode == "Click" then return "click", nil end
-
-    local ladder = profile and LADDER_WITH_PROFILE or LADDER_NO_PROFILE
-    local rung = Attack.rung[tool.Name] or 1
-    if rung > #ladder then
-        rung = 1
-        Attack.rung[tool.Name] = 1
-    end
-    return ladder[rung], ladder
-end
-
-local function UpdateAttack()
-    local combat = Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local tool = char and char:FindFirstChildOfClass("Tool")
-    local name = combat and WantedName() or nil
-
-    if not (HubRunning and Cfg.FastAttack and hrp and hum and hum.Health > 0 and tool and name) then
-        Attack.burstStart = nil
-        return
+    if not anchorInUse then
+        Bring.anchor = PickAnchor(mobs, radius)
     end
 
     local now = tick()
-    local inReach, damaged = ScanReach(hrp.Position, name)
-
-    local profile, remote = ResolveProfile(tool)
-    local method, ladder = PickMethod(tool, profile)
-    Attack.weapon, Attack.method, Attack.known = tool.Name, method, profile ~= nil
-
-    if damaged then
-        Attack.confirmed = Attack.confirmed + 1
-        Attack.lastDamageAt = now
-        local worked = Attack.worked[tool.Name]
-        if not worked then
-            worked = {}
-            Attack.worked[tool.Name] = worked
-        end
-        worked[method] = true
-    end
-    if not inReach then
-        Attack.burstStart = nil
-        return
-    end
-    Attack.burstStart = Attack.burstStart or now
-
-    local stall = Cfg.StallResync
-    if stall > 0 and now - math.max(Attack.burstStart, Attack.lastDamageAt) > stall then
-        local worked = Attack.worked[tool.Name]
-        if ladder and not (worked and worked[method]) then
-            Attack.rung[tool.Name] = (Attack.rung[tool.Name] or 1) + 1
-            Attack.switches = Attack.switches + 1
-        end
-        Attack.step = 1
-        Attack.nextAt = now + Cfg.ComboResetTime + 0.1
-        Attack.burstStart = Attack.nextAt
-        Attack.resyncs = Attack.resyncs + 1
-        return
-    end
-
-    if now < Attack.nextAt then return end
-
-    local resetAfter = math.max(Cfg.ComboResetTime, Attack.lastDelay + 0.6)
-    if tool ~= Attack.tool or now - Attack.last > resetAfter then
-        Attack.step = 1
-        Attack.tool = tool
-    end
-
-    local delay
-    if method == "remote" and profile then
-        if Attack.step > profile.combo then Attack.step = 1 end
-        local sentStep = Attack.step
-        if profile.m1Tag then
-            remote:FireServer("M1", sentStep)
-        else
-            remote:FireServer(sentStep)
-        end
-        delay = (profile.after[sentStep] or 0.3) * (tonumber(Cfg.AttackScale) or 1)
-        if sentStep >= profile.combo then delay = delay + (tonumber(Cfg.FinisherDelay) or 0) end
-        Attack.step = sentStep % profile.combo + 1
-    elseif method == "activate" then
-        tool:Activate()
-        delay = tonumber(Cfg.AttackDelay) or 0.18
-    else
-        ClickScreen()
-        delay = tonumber(Cfg.AttackDelay) or 0.18
-    end
-    delay = math.max(delay, 0.05)
-
-    Attack.sent = Attack.sent + 1
-    Attack.last = now
-    Attack.lastDelay = delay
-    Attack.nextAt = now + delay
-end
-
-RegisterConnection(RunService.Heartbeat:Connect(function()
-    SafeRun("attack", UpdateAttack)
-end))
-
--- ==========================================
--- LUỒNG DI CHUYỂN TRÊN ĐẦU & XIN QUYỀN VẬT LÝ
--- ==========================================
-local function UpdateMovement(dt)
-    local isCombatActive = Cfg.AutoFarm or Cfg.AutoBoss or Cfg.AutoAllBosses
-    if not (HubRunning and isCombatActive) then
-        DropStabilizer()
-        return
-    end
-    if Cfg.AutoChest and Cfg.ChestMode == "TP Thẳng" then return end
-
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not (hrp and hum and hum.Health > 0) then return end
-
-    StabilizeCharacter(hrp)
-
-    if Cfg.SafeDodge then
-        local hpRatio = hum.Health / math.max(hum.MaxHealth, 1)
-        if hpRatio < 0.35 then
-            IsDodgingLowHP = true
-        elseif hpRatio > 0.75 then
-            IsDodgingLowHP = false
-        end
-    else
-        IsDodgingLowHP = false
-    end
-
-    local claim = Bring.claim
-    if claim and not IsDodgingLowHP and claim.root.Parent then
-        local goal = claim.root.Position + Vector3.new(0, Cfg.MobHeight, 0)
-        MoveToTarget(hrp, CFrame.new(goal) * LookDown, dt)
-        if not claim.arrivedAt and (hrp.Position - goal).Magnitude <= 6 then
-            claim.arrivedAt = tick()
-        end
-        return
-    end
-
-    local eHum, eRoot = GetAlive(CurrentTarget)
-    if CurrentTarget and not eHum then
-        CurrentTarget = nil
-        IsTargetingBoss = false
-    end
-
-    local basePos = nil
-    if not IsTargetingBoss and Bring.anchor and Bring.held > 0 then
-        basePos = Bring.anchor
-    elseif eRoot then
-        basePos = eRoot.Position
-    elseif HoverPos then
-        basePos = HoverPos
-    end
-    if not basePos then return end
-
-    local distAbove = IsDodgingLowHP and 28 or (IsTargetingBoss and Cfg.BossHeight or Cfg.MobHeight)
-    MoveToTarget(hrp, CFrame.new(basePos + Vector3.new(0, distAbove, 0)) * LookDown, dt)
-end
-
-RegisterConnection(RunService.Heartbeat:Connect(function(dt)
-    SafeRun("move", UpdateMovement, dt)
-end))
-
--- ==========================================
--- LUỒNG ĐIỀU PHỐI AUTO BOSS & AUTO FARM
--- ==========================================
-RegisterThread(function()
-    while HubRunning and task.wait(0.2) do
-        local isBossMode = Cfg.AutoBoss or Cfg.AutoAllBosses
-        local isFarmMode = Cfg.AutoFarm
-
-        if isBossMode or isFarmMode then
-            SafeRun("coordinator", function()
-                local char = LocalPlayer.Character
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                local hum = char and char:FindFirstChildOfClass("Humanoid")
-                local enemiesFolder = workspace:FindFirstChild("Enemies")
-                if not (hrp and hum and hum.Health > 0 and enemiesFolder) then return end
-
-                EnsureBusoActive()
-                EquipWeapon()
-
-                -- 1. ƯU TIÊN BOSS
-                if isBossMode then
-                    local foundBoss = nil
-
-                    for _, enemy in ipairs(enemiesFolder:GetChildren()) do
-                        if GetAlive(enemy) then
-                            if Cfg.AutoAllBosses then
-                                if enemy:GetAttribute("IsBoss") == true then
-                                    foundBoss = enemy
-                                    break
-                                end
-                            elseif enemy.Name == Cfg.SelectedBoss then
-                                foundBoss = enemy
-                                break
-                            end
-                        end
-                    end
-
-                    if foundBoss then
-                        CurrentTarget = foundBoss
-                        IsTargetingBoss = true
-                        HoverPos = nil
-                        local bq = QuestCatalog.byBoss[foundBoss.Name]
-                        if Cfg.BossQuest and Cfg.AutoQuest and bq and GetPlayerLevel() >= bq.LevelReq then
-                            local status = QuestStatus(bq)
-                            if status ~= "active" then ClaimQuest(bq, status) end
-                        end
-                        return
-                    end
-
-                    if not isFarmMode then
-                        CurrentTarget = nil
-                        IsTargetingBoss = false
-                        HoverPos = (Cfg.UseSpawnFallback and Cfg.AutoBoss) and NearestSpawnPos(Cfg.SelectedBoss, hrp.Position) or nil
-                        return
-                    end
-                end
-
-                -- 2. FARM QUÁI THƯỜNG
-                if isFarmMode then
-                    IsTargetingBoss = false
-                    local questInfo = GetCurrentQuestInfo()
-                    if not questInfo then
-                        CurrentTarget = nil
-                        HoverPos = nil
-                        return
-                    end
-
-                    if CurrentTarget and CurrentTarget.Name ~= questInfo.Enemy then
-                        CurrentTarget = nil
-                    end
-
-                    if Cfg.AutoQuest then
-                        local status = QuestStatus(questInfo)
-                        if status ~= "active" then ClaimQuest(questInfo, status) end
-                    end
-
-                    if not GetAlive(CurrentTarget) then
-                        CurrentTarget = nil
-                        local shortestDist = math.huge
-                        for _, enemy in ipairs(enemiesFolder:GetChildren()) do
-                            if enemy.Name == questInfo.Enemy then
-                                local eHum, eRoot = GetAlive(enemy)
-                                if eHum then
-                                    local dist = (hrp.Position - eRoot.Position).Magnitude
-                                    if dist < shortestDist then
-                                        shortestDist = dist
-                                        CurrentTarget = enemy
-                                    end
-                                end
-                            end
-                        end
-                    end
-
-                    if CurrentTarget then
-                        HoverPos = nil
-                    elseif Cfg.UseSpawnFallback then
-                        HoverPos = NearestSpawnPos(questInfo.Enemy, hrp.Position)
-                    else
-                        HoverPos = nil
-                    end
-                end
-            end)
-        end
-    end
-end)
-
--- ==========================================
--- UI THEO DÕI (cuối tab Auto Farm)
--- ==========================================
-local CombatStatus = FarmTab:Paragraph({ Title = "Bring / Fast Attack / Quest", Desc = "Chưa chạy" })
-
-FarmTab:Slider({
-    Title = "Nghỉ Thêm Sau Đòn Cuối Combo (giây)",
-    Step = 0.05,
-    Value = { Min = 0, Max = 1, Default = 0 },
-    Callback = function(Value) Cfg.FinisherDelay = tonumber(Value) or 0 end
-})
-
-RegisterThread(function()
-    local sent, confirmed, at = 0, 0, tick()
-    while HubRunning and task.wait(1) do
-        local span = math.max(tick() - at, 0.001)
-        SafeRun("status", function()
-            CombatStatus:SetDesc(string.format(
-                "Đang giữ: %d/%d quái%s\nVũ khí: %s | Gửi đòn: %s (%s) | Tự đổi phương thức: %d lần\nGửi: %.1f đòn/s | Quái mất máu: %.1f lần/s | Đồng bộ lại: %d\nQuest: nhận %d | từ chối %d | phản hồi cuối: %s%s",
-                Bring.held, Bring.total,
-                Bring.ownershipKnown and "" or " (không kiểm tra được quyền)",
-                tostring(Attack.weapon or "-"), tostring(Attack.method or "-"),
-                Attack.known and "profile từ dump" or "không có profile",
-                Attack.switches,
-                (Attack.sent - sent) / span, (Attack.confirmed - confirmed) / span, Attack.resyncs,
-                QuestRuntime.accepted, QuestRuntime.rejected, QuestRuntime.lastResult,
-                QuestState.known and "" or " | chưa nhận QuestUpdate (đang đọc GUI)"))
-        end)
-        sent, confirmed, at = Attack.sent, Attack.confirmed, tick()
-    end
-end)
-
--- ==========================================
--- LUỒNG AUTO CHEST (Workspace.Chests: Part, chỉ rương còn TouchInterest là nhặt được)
--- ==========================================
-RegisterThread(function()
-    while HubRunning and task.wait(0.25) do
-        if Cfg.AutoChest then
-            pcall(function()
-                local char = LocalPlayer.Character
-                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                local chestsFolder = workspace:FindFirstChild("Chests")
-                if not (hrp and chestsFolder) then return end
-
-                for _, chest in ipairs(chestsFolder:GetChildren()) do
-                    if not (HubRunning and Cfg.AutoChest) then break end
-
-                    local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
-                    if part and part.Transparency < 0.95 and (part:FindFirstChildOfClass("TouchTransmitter") or chest:FindFirstChildWhichIsA("TouchTransmitter", true)) then
-                        if Cfg.ChestMode == "TP Thẳng" then
-                            hrp.CFrame = part.CFrame
-                            if firetouchinterest then
-                                firetouchinterest(hrp, part, 0)
-                                firetouchinterest(hrp, part, 1)
-                            end
-                            task.wait(0.12)
-                        else
-                            if firetouchinterest then
-                                firetouchinterest(hrp, part, 0)
-                                task.wait()
-                                firetouchinterest(hrp, part, 1)
-                            end
-                        end
-                    end
-                end
-            end)
-        end
-    end
-end)
-
-WindUI:Notify({
-    Title = "Cross Guild Hub v3.1",
-    Content = QuestCatalog.total .. " quest • " .. SpawnCount .. " điểm spawn • " .. (#MissingRemotes == 0 and "đủ remote" or ("thiếu " .. #MissingRemotes .. " remote")),
-    Duration = 5
-})
+    local t
